@@ -16,7 +16,7 @@ Outputs: `out/runs/<run_id>.json` and `out/evidence.jsonl`, including a simulate
 
 Execution is simulated: no step action is run, and every record carries `"simulated": true`.
 
-A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique. Other keys are ignored with a warning.
+A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique, and a key may not appear twice in the same object. Other keys are ignored with a warning.
 
 Exit codes: `0` run succeeded, `1` run recorded but unsuccessful, `2` the workflow is unreadable or invalid, or the output could not be written.
 
