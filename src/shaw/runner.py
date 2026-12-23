@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, List
+
+
+def all_steps_succeeded(events: list[dict]) -> bool:
+    """True only if the last recorded attempt of every step succeeded."""
+    final_status = {json.dumps(event["step_id"]): event["status"] for event in events}
+    return all(status == "success" for status in final_status.values())
 
 
 def execute_workflow(workflow: Dict[str, any]) -> Dict[str, any]:
@@ -14,20 +21,16 @@ def execute_workflow(workflow: Dict[str, any]) -> Dict[str, any]:
 
     for idx, step in enumerate(workflow["steps"], start=1):
         step_id = step.get("id", f"step-{idx}")
-        step_name = step.get("name", step_id)
 
-        attempts = []
+        failed = False
         for attempt in (1, 2):
             if not failure_injected:
-                outcome = "failure"
-                failure_injected = True
-                attempts.append({"attempt": attempt, "outcome": outcome, "detail": "simulated failure"})
-                events.append({"step_id": step_id, "status": outcome, "attempt": attempt})
+                failure_injected = failed = True
+                events.append({"step_id": step_id, "status": "failure", "attempt": attempt, "detail": "simulated failure"})
                 continue
 
-            outcome = "success"
-            attempts.append({"attempt": attempt, "outcome": outcome, "detail": "recovered"})
-            events.append({"step_id": step_id, "status": outcome, "attempt": attempt})
+            detail = "recovered" if failed else "succeeded"
+            events.append({"step_id": step_id, "status": "success", "attempt": attempt, "detail": detail})
             break
 
     completed_at = datetime.now(timezone.utc).isoformat()
@@ -37,7 +40,8 @@ def execute_workflow(workflow: Dict[str, any]) -> Dict[str, any]:
         "workflow_name": workflow.get("name"),
         "started_at": started_at,
         "completed_at": completed_at,
+        "simulated": True,  # no step action is executed; see AUDIT_AND_PLAN.md OD1
         "events": events,
-        "success": True,
+        "success": all_steps_succeeded(events),
         "notes": "First attempt fails, retry succeeds",
     }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 try:
     import yaml  # type: ignore
@@ -13,19 +13,69 @@ except ImportError:  # pragma: no cover
 def _read_structured_file(path: Path) -> Dict[str, Any]:
     text = path.read_text()
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
-        return yaml.safe_load(text)  # pragma: no cover
-    return json.loads(text)
+        try:
+            return yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+            raise ValueError(f"not valid YAML{where}") from exc
+        except Exception as exc:  # PyYAML also leaks KeyError, IndexError, RecursionError, etc.
+            raise ValueError(f"not valid YAML ({type(exc).__name__})") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise ValueError("not valid JSON: nested too deeply") from exc
+
+
+def _json_key(value: Any, where: str) -> str:
+    """Encode an id or name as strict JSON, since it has to survive into the artifacts."""
+    try:
+        return json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{where} cannot be stored as JSON") from exc
+
+
+def _normalize_steps(steps: list[Any]) -> list[dict]:
+    normalized: list[dict] = []
+    seen: set[str] = set()
+    for idx, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            raise ValueError(f"step {idx} must be an object")
+        step = {k: v for k, v in step.items() if not (k == "id" and v is None)}
+        step.setdefault("id", f"step-{idx}")
+        key = _json_key(step["id"], f"step {idx} 'id'")
+        if key in seen:
+            raise ValueError(f"duplicate step id '{step['id']}'")
+        seen.add(key)
+        normalized.append(step)
+    return normalized
+
+
+def _ignored_key_warnings(where: str, data: dict, supported: set[str]) -> list[str]:
+    ignored = sorted(str(key) for key in data if key not in supported)
+    return [f"{where}: ignoring unsupported keys: {', '.join(ignored)}"] if ignored else []
 
 
 def load_workflow(path: Path) -> Dict[str, Any]:
     data = _read_structured_file(path)
     if not isinstance(data, dict):
         raise ValueError("Workflow file must contain an object")
-    steps: List[dict] = data.get("steps", []) or []
+    steps = data.get("steps")
+    if steps is not None and not isinstance(steps, list):
+        raise ValueError("'steps' must be a list")
     if not steps:
         raise ValueError("Workflow requires at least one step")
+    for key in ("id", "name"):
+        _json_key(data.get(key), f"workflow '{key}'")
+    normalized = _normalize_steps(steps)
+    warnings = _ignored_key_warnings("workflow", data, {"id", "name", "steps"})
+    for step in normalized:
+        warnings += _ignored_key_warnings(f"step '{step['id']}'", step, {"id", "name"})
     return {
-        "id": data.get("id", "workflow"),
-        "name": data.get("name", "Workflow"),
-        "steps": steps,
+        "id": "workflow" if data.get("id") is None else data["id"],
+        "name": "Workflow" if data.get("name") is None else data["name"],
+        "steps": normalized,
+        "warnings": warnings,
     }

@@ -18,6 +18,7 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
             "run_id": run["run_id"],
             "workflow_id": run.get("workflow_id"),
             "success": run.get("success", False),
+            "simulated": run.get("simulated", True),
             "notes": run.get("notes"),
         }) + "\n")
 
