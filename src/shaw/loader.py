@@ -10,11 +10,44 @@ except ImportError:  # pragma: no cover
     yaml = None
 
 
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKey(f"duplicate key '{key}'")
+        result[key] = value
+    return result
+
+
+if yaml is not None:
+
+    class _UniqueKeyLoader(yaml.SafeLoader):
+        """SafeLoader that refuses a repeated key instead of silently keeping the last one."""
+
+        def compose_mapping_node(self, anchor):
+            # Checked before merges are expanded, so overriding a merged key stays legal. A second
+            # "<<" is a duplicate too (later keys would win); "<<: [*a, *b]" merges several.
+            node = super().compose_mapping_node(anchor)
+            seen = set()
+            for key, _ in node.value:
+                if isinstance(key, yaml.ScalarNode):
+                    if (key.tag, key.value) in seen:
+                        raise _DuplicateKey(f"duplicate key '{key.value}' at line {key.start_mark.line + 1}")
+                    seen.add((key.tag, key.value))
+            return node
+
+
 def _read_structured_file(path: Path) -> Dict[str, Any]:
     text = path.read_text()
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
         try:
-            return yaml.safe_load(text)
+            return yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
+        except _DuplicateKey:
+            raise
         except yaml.YAMLError as exc:
             mark = getattr(exc, "problem_mark", None)
             where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
@@ -22,7 +55,7 @@ def _read_structured_file(path: Path) -> Dict[str, Any]:
         except Exception as exc:  # PyYAML also leaks KeyError, IndexError, RecursionError, etc.
             raise ValueError(f"not valid YAML ({type(exc).__name__})") from exc
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as exc:
         raise ValueError(f"not valid JSON: {exc}") from exc
     except RecursionError as exc:

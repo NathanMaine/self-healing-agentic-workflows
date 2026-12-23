@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Baseline commit: `5c950d4` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -31,9 +31,19 @@ Environment: Python 3.12.8, scratch venv outside the repo (pytest 9.2.0, PyYAML 
 | Make | `make test` | FAIL: `No rule to make target 'test'` |
 | Quickstart | `README.md` commands on a clean copy | FAIL: `ModuleNotFoundError: No module named 'shaw'` |
 
+### Run 2 baseline (`f9fe142`)
+
+Same environment and commands.
+
+| Check | Result |
+| --- | --- |
+| Tests, Python 3.10, 3.11, 3.12 | 39 passed on each, 0 failed |
+| ruff (isolated defaults) | 13 errors |
+| mypy | 3 errors in 2 files |
+
 ## 3. Prioritized Findings
 
-Line numbers refer to baseline commit `5c950d4`.
+Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, and to `f9fe142` for F10, F15, F18 and F19.
 
 | ID | Severity | Status | Category | Location | Gap / Failure Mode | Proposed Fix | Verification Method |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -46,25 +56,35 @@ Line numbers refer to baseline commit `5c950d4`.
 | F07 | P1 | COMPLETED (R4) | Silent no-op | `loader.py:27-31`, `runner.py:16-17` | Keys such as `command` or `retries` are ignored without notice. `{command: "false", retries: 0}` is reported as recovered and successful. | Warn on stderr with the ignored key names. | CLI test on stderr. |
 | F08 | P2 | COMPLETED (R4) | Latent silent failure | `runner.py:41`, `cli.py:32` | `success` is hard-coded and exit code is always 0, so a failed run would look successful once real failures exist. | Derive `success` from final step outcomes; exit 1 when false. | CLI exit code test. |
 | F09 | P1 | OPEN DECISION (OD1) | Product gap | `runner.py:15-31` | No step execution, failure detection, retry policy, fallback, or escalation (`SPEC.md:3`, `PLAN.md` phases 2 and 3). | Needs a step action contract first. | Not mutated in this run. |
-| F10 | P2 | DEFERRED | Durability | `evidence.py:12-22` | Run file write is not atomic; a failed evidence append leaves an orphan run file; a truncated evidence line would corrupt the next one. | Temp file plus rename; newline guard. | Fault-injection test. |
+| F10 | P1 (was P2) | COMPLETED (R6) | Silent evidence loss | `evidence.py:7-24` | A torn evidence write (reproduced with a file size limit) leaves no newline, so the next successful run exits 0 with an unreadable record. A failed append also leaves a run file claiming success with no evidence line, and a failed run file write leaves a partial file. Raised to P1 because a later, successful run loses its evidence silently. | Newline guard under a file lock; temp file plus rename; remove the run file if the append fails. | Fault-injection and concurrency tests. |
 | F11 | P2 | COMPLETED (R2-R4) | Verification blind spot | `tests/test_shaw_cli.py:11-20` | The only test asserts file existence; no content or failure-path coverage. | Content and failure tests with each fix. | New tests. |
 | F12 | P2 | DEFERRED | CI coverage | `.github/workflows/ci.yml:19-20`, `tests/test_shaw_cli.py:6` | No lint or type gate; tests import via `sys.path`, so the installed `shaw` entrypoint is never exercised. | Add CI steps and an entrypoint smoke test. | CI run. |
 | F13 | P2 | COMPLETED (R1) | Repo hygiene | repo root | No `.gitignore`, so the quickstart leaves `.venv/`, `out/`, and `*.egg-info` untracked. | Add a minimal `.gitignore`. | `git status` after quickstart. |
 | F14 | P3 | DEFERRED | Lint and type debt | `runner.py:8`, `loader.py:5-10` | `any` used as a type, deprecated `typing` aliases (the unused local at `runner.py:17` was removed by R3). | Modernize annotations. | ruff and mypy clean. |
-| F15 | P3 | DEFERRED | Portability | `loader.py:14`, `evidence.py:13` | File I/O without explicit encoding depends on the host locale. | `encoding="utf-8"`. | Non-ASCII round-trip test. |
+| F15 | P2 (was P3) | DEFERRED | Portability | `loader.py:14`, `evidence.py:13` | File I/O uses the host encoding. Reproduced: under an ISO-8859-1 locale a UTF-8 name is recorded as mojibake with exit 0. Raised to P2; not reachable on a UTF-8 host. | `encoding="utf-8"`. | Non-ASCII round-trip test. |
 | F16 | P3 | DEFERRED | Docs drift | `.specify/memory/constitution.md` | Unfilled Spec Kit template sits beside the real `memory/constitution.md`. | Fill or point to the real one. | Review. |
 | F17 | P3 | DEFERRED | Dead code | `cli.py:34-35`, `loader.py:7-17` | Unreachable help fallback; JSON-only fallback for a hard dependency. | Remove. | Tests. |
+| F18 | P1 | COMPLETED (R5) | Silent step loss | `loader.py:14-25` | Duplicate mapping keys are accepted and the last one wins. A file with two `steps:` blocks runs only the second and reports success; `id: a` then `id: b` in one step drops `a`. Same for JSON. Missed by run 1. | Reject duplicate keys in YAML and JSON; keep YAML merge overrides working. | CLI tests. |
+| F19 | P2 | DEFERRED | Resource limit | `loader.py:32-37` | YAML aliases in an id or name expand at serialization: a 244-byte file wrote a 22 MB run record, and each further alias level multiplies it by 10. | Cap the encoded size of ids and names (needs an agreed limit). | Size-limit test. |
+| F20 | P3 | DEFERRED | Edge case | `loader.py` `_UniqueKeyLoader` | Keys are compared as written, so `{yes: a, true: b}` or `{1: a, 0x1: b}` still keep one, and `{1: a, '1': b}` writes duplicate JSON keys. Only matters for a mapping used as an id or name. | Compare constructed keys. | CLI test. |
 
 ## 4. Selected Single-Run Remediation Batch
+
+Run 1:
 
 1. **R1:** Make the documented setup path work (F01, F02, F13). COMPLETED: `tests/test_setup.py` (red then green), plus quickstart, `make test`, and `make run` on a clean copy.
 2. **R2:** Validate input at the boundary and fail with actionable errors (F03, F04). COMPLETED: `tests/test_input_validation.py` (15 red, then green). Contract tightening: duplicate step ids are now rejected.
 3. **R3:** Make run records truthful and complete (F05, F06). COMPLETED: `tests/test_run_record.py` (2 red, then green). Additive fields only.
 4. **R4:** Stop silent no-ops and tie exit code to success (F07, F08). COMPLETED: `tests/test_no_silent_success.py` (6 red, then green).
 
+Run 2 (only two findings met the P0/P1 bar; P2 and P3 items stay queued):
+
+5. **R5:** Reject duplicate keys (F18). COMPLETED: `tests/test_duplicate_keys.py` (5 red, then green).
+6. **R6:** Keep the evidence log readable and artifact writes all-or-nothing (F10). COMPLETED: `tests/test_artifact_writes.py` (3 red, then green; lock test confirmed by mutation).
+
 ## 5. Deferred Backlog and Open Product Questions
 
-Backlog, in order: F10, F12, F14, F15, F16, F17.
+Backlog, in order: F15, F12, F19, F14, F16, F17, F20.
 
 Open decisions (not mutated, because intent cannot be verified from the repo):
 
@@ -102,3 +122,40 @@ A separate review agent audited the first version of the diff. It was not ready,
 | Seeded random-input run, 20,000 files | not run | 0 crashes (19,920 rejected with exit 2, 80 ran) |
 
 Not verified: the Makefile has not been run on Linux (CI runs on `ubuntu-latest`, and `tests/test_setup.py` only dry-runs it there). A local `make test` may print pytest cleanup warnings about a stale system temp directory; they disappear with a fresh `--basetemp`.
+
+## 8. Run 2: Review Follow-up and Final Health
+
+A separate review agent rejected the first version of the R5 and R6 diff. Fixed in one repair pass, red tests first:
+
+- A second `<<` merge key still dropped data.
+- A short evidence write left a complete record with no run file. The log is now truncated back under the lock.
+- A held lock hung the CLI forever. It now times out after 30 seconds with exit 2.
+- R6 had broken write-only and named-pipe evidence files, and filesystems without `flock`. All three record again.
+- No test covered the temp-file rename. One was added and confirmed by mutation.
+
+The unlocked newline guard was also measured on Linux before the lock was added: 800 to 1,000 blank lines per 1,200 concurrent appends. With the lock: none.
+
+The repair pass was verified by tests, mutation checks and the random-input run. It was not reviewed a second time.
+
+### Behavior changes to accept or reject
+
+- A repeated key, including a repeated `<<`, is now rejected. `<<: [*a, *b]` still merges several mappings.
+- A failed or interrupted write now removes its own run file.
+- A run waits up to 30 seconds for the evidence lock, then exits 2.
+
+### Health
+
+| Check | Run 2 baseline | Final |
+| --- | --- | --- |
+| Tests, Python 3.10, 3.11, 3.12 (macOS) | 39 passed | 59 passed |
+| Tests, Python 3.11 (Linux container) | not run | 59 passed |
+| ruff (isolated defaults) | 13 errors | 13 errors |
+| mypy (darwin, linux, win32) | 3 errors | 3 errors |
+| `make test`, `make run` on Linux | not run | pass |
+| Seeded random-input run, 20,000 files | not re-run | 0 crashes |
+
+### Residual risk
+
+- Windows has no locking or rollback here, and was only type-checked, never run.
+- `SIGTERM` or `SIGKILL` between the rename and the append can still leave a run file with no evidence line.
+- Deeply nested YAML mappings are now rejected at about 330 levels instead of about 490.
