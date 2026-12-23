@@ -101,4 +101,4 @@ A separate review agent audited the first version of the diff. It was not ready,
 | README quickstart on a clean copy | fail | pass |
 | Seeded random-input run, 20,000 files | not run | 0 crashes (19,920 rejected with exit 2, 80 ran) |
 
-Not verified: the Makefile has not been run on Linux (CI runs on `ubuntu-latest`, and `tests/test_setup.py` only dry-runs it there). The changes live on branch `fix/audit-remediation`; nothing has been pushed. A local `make test` may print pytest cleanup warnings about a stale system temp directory; they disappear with a fresh `--basetemp`.
+Not verified: the Makefile has not been run on Linux (CI runs on `ubuntu-latest`, and `tests/test_setup.py` only dry-runs it there). A local `make test` may print pytest cleanup warnings about a stale system temp directory; they disappear with a fresh `--basetemp`.
