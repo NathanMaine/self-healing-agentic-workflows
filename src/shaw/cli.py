@@ -19,17 +19,38 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _report(level: str, message: str) -> None:
+    # Messages can quote workflow text, so escape newlines and control characters.
+    safe = "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in message)
+    print(f"shaw: {level}: {safe}", file=sys.stderr)
+
+
+def _fail(message: str) -> int:
+    _report("error", message)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "run":
-        workflow = load_workflow(args.workflow)
+        try:
+            workflow = load_workflow(args.workflow)
+        except OSError as exc:
+            return _fail(f"cannot read workflow: {exc}")
+        except ValueError as exc:
+            return _fail(f"{args.workflow}: {exc}")
+        for warning in workflow["warnings"]:
+            _report("warning", warning)
         run_record = execute_workflow(workflow)
-        run_path, evidence_path = write_artifacts(run_record, args.out)
+        try:
+            run_path, evidence_path = write_artifacts(run_record, args.out)
+        except OSError as exc:
+            return _fail(f"cannot write artifacts: {exc}")
         print(f"Run saved to {run_path}")
         print(f"Evidence appended to {evidence_path}")
-        return 0
+        return 0 if run_record["success"] else 1
 
     parser.print_help()
     return 1

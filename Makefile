@@ -1,15 +1,23 @@
-ROOT_DIR := $(abspath $(CURDIR)/..)
+PYTHON ?= python3
+VENV ?= .venv
+BIN := $(VENV)/bin
+STAMP := $(VENV)/.installed
 
 .PHONY: venv install test run
 
-venv:
-	$(MAKE) -C $(ROOT_DIR) venv
+venv: $(BIN)/python
 
-install:
-	$(MAKE) -C $(ROOT_DIR) install
+$(BIN)/python:
+	$(PYTHON) -m venv $(VENV)
 
-test:
-	$(MAKE) -C $(ROOT_DIR) test
+install: $(STAMP)
 
-run:
-	$(MAKE) -C $(ROOT_DIR) run-shaw
+$(STAMP): pyproject.toml | $(BIN)/python
+	$(BIN)/python -m pip install -e ".[dev]"
+	touch $@
+
+test: install
+	$(BIN)/python -m pytest -q
+
+run: install
+	$(BIN)/python -m shaw run --workflow workflows/example.yaml --out out
