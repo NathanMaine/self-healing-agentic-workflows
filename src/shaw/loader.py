@@ -11,11 +11,13 @@ except ImportError:  # pragma: no cover
 
 # Longest id or name, counted in characters of JSON. It also keeps nesting at 500 levels or fewer.
 MAX_JSON_LENGTH = 1000
-# Entries that YAML merge keys may copy in one file. Aliases let a short file ask for millions.
+# Entries that YAML merge keys may pull in across one file. Aliases let a short file ask for millions.
 MAX_MERGED_ENTRIES = 100_000
 # How much of an ignored key, and how many of them, a warning repeats.
 MAX_WARNING_KEY_LENGTH = 50
 MAX_WARNING_KEYS = 20
+# Warnings about ignored keys printed for one file.
+MAX_WARNINGS = 20
 
 
 class _Rejected(ValueError):
@@ -48,20 +50,19 @@ if yaml is not None:
                     seen.add((key.tag, key.value))
             return node
 
+        merge_depth = 0
         merged_entries = 0
 
         def flatten_mapping(self, node):
-            # Counted before PyYAML copies them. A source is flattened first so that its size is final.
-            for key, value in node.value:
-                if key.tag != "tag:yaml.org,2002:merge":
-                    continue
-                for source in value.value if isinstance(value, yaml.SequenceNode) else [value]:
-                    if isinstance(source, yaml.MappingNode):  # anything else is refused by PyYAML
-                        self.flatten_mapping(source)
-                        self.merged_entries += len(source.value)
-                        if self.merged_entries > MAX_MERGED_ENTRIES:  # stop before reading further sources
-                            raise _Rejected(f"YAML merge keys copy more than {MAX_MERGED_ENTRIES} entries")
+            # PyYAML calls this again for each mapping it is about to merge into another one, and
+            # copies that mapping's entries only after the call returns. So count them on the way out.
+            self.merge_depth += 1
             super().flatten_mapping(node)
+            self.merge_depth -= 1
+            if self.merge_depth:
+                self.merged_entries += max(1, len(node.value))  # an empty mapping still costs a visit
+                if self.merged_entries > MAX_MERGED_ENTRIES:
+                    raise _Rejected(f"YAML merge keys pull in more than {MAX_MERGED_ENTRIES} entries")
 
 
 def _read_structured_file(path: Path) -> Dict[str, Any]:
@@ -141,8 +142,15 @@ def load_workflow(path: Path) -> Dict[str, Any]:
         _json_key(data.get(key), f"workflow '{key}'")
     normalized = _normalize_steps(steps)
     warnings = _ignored_key_warnings("workflow", data, {"id", "name", "steps"})
+    hidden = 0
     for step in normalized:
-        warnings += _ignored_key_warnings(f"step '{step['id']}'", step, {"id", "name"})
+        found = _ignored_key_warnings(f"step '{step['id']}'", step, {"id", "name"})
+        if len(warnings) < MAX_WARNINGS:
+            warnings += found
+        else:
+            hidden += len(found)
+    if hidden:
+        warnings.append(f"{hidden} more warnings not shown")
     return {
         "id": "workflow" if data.get("id") is None else data["id"],
         "name": "Workflow" if data.get("name") is None else data["name"],

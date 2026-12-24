@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -33,14 +34,17 @@ def merged_into_every_step(keys, steps):
         "a0: &a0 {" + ", ".join(f"k{i}: 1" for i in range(500)) + "}\n"
         + "".join(f"a{i}: &a{i} {{<<: *a{i - 1}}}\n" for i in range(1, 202))
         + "steps: [{id: s}]\n",
+        # An empty mapping copies nothing, but every reference to it still has to be visited.
+        "e: &e {}\nl: &l [" + ", ".join(["*e"] * 400) + "]\nx: [" + ", ".join(["{<<: *l}"] * 400) + "]\n"
+        "steps: [{id: s}]\n",
     ],
-    ids=["many-steps", "repeated-source", "chain"],
+    ids=["many-steps", "repeated-source", "chain", "empty-sources"],
 )
 def test_a_merge_that_copies_too_much_is_rejected(tmp_path, capsys, content):
     code, err = run_cli(tmp_path, capsys, content)
 
     assert code == 2
-    assert "merge keys copy more than 100000 entries" in err
+    assert "merge keys pull in more than 100000 entries" in err
     assert not (tmp_path / "out").exists()
 
 
@@ -66,3 +70,29 @@ def test_a_long_ignored_key_is_shortened_in_the_warning(tmp_path, capsys):
     _, err = run_cli(tmp_path, capsys, f"? {'x' * 5000}\n: 1\nsteps: [{{id: a}}]\n")
 
     assert f"ignoring unsupported keys: {'x' * 50}...\n" in err
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "a: &a {k: 1, <<: *a}\nsteps: [{id: s, <<: *a}]\n",
+        "a: &a {<<: &b {<<: *a, j: 2}, k: 1}\nsteps: [{id: s, <<: [*a, *b]}]\n",
+    ],
+    ids=["merges-itself", "merge-each-other"],
+)
+def test_circular_merges_load_as_they_do_in_pyyaml(tmp_path, capsys, content):
+    code, err = run_cli(tmp_path, capsys, content)
+
+    assert code == 0, err
+    expected = sorted(key for key in yaml.safe_load(content)["steps"][0] if key != "id")
+    assert f"step 's': ignoring unsupported keys: {', '.join(expected)}\n" in err
+
+
+def test_only_the_first_warnings_are_printed(tmp_path, capsys):
+    steps = "".join(f"  - {{id: s{i}, retries: 1}}\n" for i in range(50))
+
+    code, err = run_cli(tmp_path, capsys, f"steps:\n{steps}")
+
+    assert code == 0
+    assert err.count("ignoring unsupported keys") == 20
+    assert "30 more warnings not shown" in err
