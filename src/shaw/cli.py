@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import os
 import sys
 from pathlib import Path
+from typing import TextIO
 
 from .evidence import write_artifacts
 from .loader import load_workflow
@@ -19,10 +22,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _emit(stream: TextIO, text: str) -> OSError | None:
+    """Print a line. A closed or full stream is returned, not raised: it does not change what happened to the run."""
+    try:
+        print(text, file=stream, flush=True)
+    except OSError as exc:
+        # Python flushes the stream again at exit, so point it somewhere that will take the data.
+        with contextlib.suppress(OSError, ValueError):  # a stream with no file behind it
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, stream.fileno())
+            os.close(devnull)
+        return exc
+    return None
+
+
 def _report(level: str, message: str) -> None:
     # Messages can quote workflow text, so escape newlines and control characters.
     safe = "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in message)
-    print(f"shaw: {level}: {safe}", file=sys.stderr)
+    _emit(sys.stderr, f"shaw: {level}: {safe}")
 
 
 def _fail(message: str) -> int:
@@ -48,8 +65,10 @@ def main(argv: list[str] | None = None) -> int:
             run_path, evidence_path = write_artifacts(run_record, args.out)
         except OSError as exc:
             return _fail(f"cannot write artifacts: {exc}")
-        print(f"Run saved to {run_path}")
-        print(f"Evidence appended to {evidence_path}")
+        # Both files exist by now, so failing to announce them leaves the exit code alone.
+        failed = _emit(sys.stdout, f"Run saved to {run_path}\nEvidence appended to {evidence_path}")
+        if failed:
+            _report("warning", f"cannot write to stdout: {failed}")
         return 0 if run_record["success"] else 1
 
     parser.print_help()
