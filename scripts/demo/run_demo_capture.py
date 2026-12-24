@@ -1,8 +1,8 @@
 """Run the real CLI against synthetic data and record it as screenshots, GIFs and an MP4.
 
 Everything runs in a temporary directory with a minimal environment. The CLI has no server,
-so no port is opened. Output lands in docs/demo/ and is leak-scanned before the script exits 0.
-If the capture or the scan fails, docs/demo/ is put back as it was.
+so no port is opened. The recording is made in docs/demo.partial/ and leak-scanned there. It replaces
+the files in docs/demo/ only if the scan passes.
 
     pip install -e ".[dev]" -r scripts/demo/requirements.txt
     python -m playwright install chromium
@@ -28,6 +28,7 @@ HARNESS = Path(__file__).with_name("harness.html")
 OUT = REPO / "docs" / "demo"
 TIMEOUT = 120
 GIF_LIMIT, VIDEO_LIMIT = 8_000_000, 10_000_000
+MEDIA = (("screenshots", "*.png"), ("gifs", "*.gif"), ("videos", "*.mp4"))
 LOAD, VALIDATE, EXECUTE, WRITE, APPEND = range(5)
 ALL_STAGES = [LOAD, VALIDATE, EXECUTE, WRITE, APPEND]
 
@@ -313,17 +314,15 @@ def encode(ffmpeg: str, source: Path, lead_in: float, target: Path) -> None:
         raise SystemExit(f"{target.name} is {target.stat().st_size} bytes, over the {limit} limit")
 
 
-def capture(ffmpeg: str) -> int:
-    """Replace the media under docs/demo/ with a new recording. Returns the leak scan status."""
+def capture(ffmpeg: str, out: Path) -> int:
+    """Record the demo into out and leak-scan it. Returns the scan status."""
     # Imported here so that the tests can load this module without Playwright installed.
     from playwright.sync_api import sync_playwright
 
     blocklist = leak_scan.build_blocklist()
-    screenshots, gifs, videos = OUT / "screenshots", OUT / "gifs", OUT / "videos"
-    for folder, pattern in ((screenshots, "*.png"), (gifs, "*.gif"), (videos, "*.mp4")):
-        folder.mkdir(parents=True, exist_ok=True)
-        for old in folder.glob(pattern):
-            old.unlink()
+    screenshots, gifs, videos = (out / folder for folder, _ in MEDIA)
+    for folder in (screenshots, gifs, videos):
+        folder.mkdir(parents=True)
 
     transcript: list[str] = []
     with tempfile.TemporaryDirectory(prefix="platform-demo-") as tmp:
@@ -346,29 +345,43 @@ def capture(ffmpeg: str) -> int:
         for name, clip in {"01-hero-walkthrough": hero, **clips}.items():
             encode(ffmpeg, *clip, gifs / f"{name}.gif")
 
-    for path in sorted(OUT.rglob("*.*")):
-        print(f"{path.stat().st_size:>10,}  {path.relative_to(REPO)}")
-    return leak_scan.report(*leak_scan.scan("\n".join(transcript)))
+    for path in sorted(out.rglob("*.*")):
+        print(f"{path.stat().st_size:>10,}  {(OUT / path.relative_to(out)).relative_to(REPO)}")
+    # The files being replaced are left out: a problem in one must not block the recording that fixes it.
+    replaced = frozenset(path for folder, pattern in MEDIA for path in (OUT / folder).glob(pattern))
+    return leak_scan.report(*leak_scan.scan("\n".join(transcript), skip=replaced))
+
+
+def publish(staging: Path) -> None:
+    """Move a finished recording over the previous one. Each file is replaced in one step."""
+    if not all(any((staging / folder).glob(pattern)) for folder, pattern in MEDIA):
+        raise SystemExit("the recording is incomplete: docs/demo/ was left as it was")
+    fresh = {path.relative_to(staging) for path in staging.rglob("*") if path.is_file()}
+    for relative in fresh:
+        (OUT / relative).parent.mkdir(parents=True, exist_ok=True)
+        (staging / relative).replace(OUT / relative)
+    for folder, pattern in MEDIA:
+        for old in (OUT / folder).glob(pattern):
+            if old.relative_to(OUT) not in fresh:
+                old.unlink()
 
 
 def main() -> int:
     ffmpeg = leak_scan.find_ffmpeg()
     if not ffmpeg:
         raise SystemExit("ffmpeg is required: install it, or `pip install imageio-ffmpeg`")
-    with tempfile.TemporaryDirectory(prefix="platform-demo-previous-") as tmp:
-        previous = Path(tmp) / "demo"
-        if OUT.exists():
-            shutil.copytree(OUT, previous)
-        status = None
-        try:
-            status = capture(ffmpeg)
-        finally:
-            # A failed step, a missing browser or a flagged file must not cost the media that was there.
-            if status != 0:
-                shutil.rmtree(OUT, ignore_errors=True)
-                if previous.exists():
-                    shutil.copytree(previous, OUT)
-                print("capture did not finish: docs/demo/ was put back as it was")
+    # Record beside docs/demo/ and change nothing there until the scan passes, because a process that
+    # is terminated or killed cannot clean up after itself.
+    staging = OUT.with_name(OUT.name + ".partial")
+    shutil.rmtree(staging, ignore_errors=True)  # left by a run that was killed
+    try:
+        status = capture(ffmpeg, staging)
+        if status == 0:
+            publish(staging)
+        else:
+            print("the scan failed: docs/demo/ was left as it was")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return status
 
 

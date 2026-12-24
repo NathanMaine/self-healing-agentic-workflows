@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -65,7 +65,7 @@ Same tool versions as run 3, PyYAML 6.0.5 unless stated.
 
 ## 3. Prioritized Findings
 
-Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, to `22f40db` for F22 and F23, and to `ae419e0` for F24-F26.
+Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, to `22f40db` for F22 and F23, to `ae419e0` for F24-F26, and to `51915c6` for F27-F30.
 
 | ID | Severity | Status | Category | Location | Gap / Failure Mode | Proposed Fix | Verification Method |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -95,6 +95,10 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F24 | P2 | COMPLETED (R9) | Silent wrong value in a dependency | `pyproject.toml:12`, `loader.py:51` | With PyYAML 6.0.4, which the floor allowed, `<<: [*a, *b]` takes the value from `b` instead of `a`: the wrong step id is recorded with exit 0. | Same floor. | Floor test and recorded step id test. |
 | F25 | P3 | OPEN DECISION (OD5) | Silent wrong value in a dependency | `loader.py:51` | With PyYAML 6.0.5, the latest release, `<<: [*a, *b]` still takes the value from `b` when `b` overrides a value that both take from the same mapping (`b` merges `a`, or both merge a common base). 6.0.3 took `a`, as the YAML merge rule says. | Needs an upstream fix, or the loader doing its own merge. | Not mutated in this run. |
 | F26 | P3 | COMPLETED (R10) | Demo tooling | `scripts/demo/run_demo_capture.py:322-334` | The capture deletes the committed media before recording starts, so a later failure (such as a missing browser) leaves them deleted and the README images broken until restored from git. Reproduced by test. | Keep a copy and put it back unless the capture finishes. | Failed step and failed scan tests. |
+| F27 | P2 | COMPLETED (R11) | Demo tooling | `scripts/demo/run_demo_capture.py:316-372` | R10 restored the media in a `finally` block, which `SIGTERM` skips, so a terminated capture still left it deleted. | Record and scan to the side, then replace file by file. | Capture tests, and a real capture sent `SIGTERM`. |
+| F28 | P2 | COMPLETED (R12) | Error mapping | `cli.py:22-30,51-52` | A closed output pipe turned a saved, successful run into exit 1 or 120. | Write through one function that absorbs stream errors. | `tests/test_closed_output.py`. |
+| F29 | P2 | COMPLETED (R13) | Resource limit | `loader.py:29-44,100-119` | Merging one mapping into many steps grew warnings and memory with the square of the input. A 66 KB file printed 26 MB. | Limit what merges pull in, and shorten warnings. | `tests/test_merge_growth.py`. |
+| F30 | P2 | COMPLETED (R14) | Verification blind spot | `tests/test_run_record.py` | Constant run ids, dropped record fields and a hard-coded `success` in the evidence line all passed the suite. | Assert every field. | Each defect introduced on purpose now fails a test. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -122,6 +126,13 @@ Run 4 (no P0 or P1 finding was found apart from the open decision OD1; one chang
 Demo and README rerun after PR #5:
 
 10. **R10:** Put the previous demo media back when a capture does not finish (F26). COMPLETED: `tests/test_demo_capture.py` (2 red, then green; a third test guards replacement on success).
+
+Run 5 (four findings from a separate audit of `51915c6`):
+
+11. **R11:** Change nothing under `docs/demo/` until a new recording passes the scan (F27).
+12. **R12:** Keep the exit code when output cannot be printed (F28).
+13. **R13:** Limit merge keys to 100,000 entries and shorten warnings (F29).
+14. **R14:** Assert every field of the run record and evidence line (F30).
 
 ## 5. Deferred Backlog and Open Product Questions
 
@@ -266,3 +277,36 @@ The last two tests check the installed release, so on a current install only the
 - F25 remains, and merge results still depend on the installed PyYAML release.
 - Running from source with an older PyYAML, without installing the package, is not guarded at run time.
 - The verification screenshot, hero GIF and video under `docs/demo/` were regenerated to show the current test count. The other media did not change.
+
+## 11. Run 5: Audit Follow-up and Final Health
+
+An independent review of the first version found defects in R11 to R13, fixed before merge with a failing test first:
+
+- With stderr closed before start, a warning went to stdout and a run could go unrecorded.
+- `--help`, usage errors and logged warnings still exited 120, and Python 3.10 raised on help output.
+- Empty merge sources cost nothing against the limit, and self-referencing merges were newly rejected.
+- The capture scan skipped all of `docs/demo/`, including files that are not replaced, and an empty recording would have removed the media.
+
+The merge loader gave the same result as `yaml.SafeLoader` on 20,000 generated merge documents.
+
+### Behavior changes to accept or reject
+
+- A file whose merge keys pull in more than 100,000 entries is now rejected.
+- Warnings are cut to 20 lines, 20 keys each and 50 characters a key.
+
+### Health
+
+| Check | Run 5 baseline | Final |
+| --- | --- | --- |
+| Tests, Python 3.12 (macOS) | 73 passed | 114 passed |
+| Tests, Python 3.10 and 3.13 (macOS), 3.11 (Linux container) | not rerun | 114 passed on each |
+| ruff (isolated, `src`, `tests`, `scripts`, `--target-version py310`) | 11 errors | 11 errors |
+
+With ruff's default target the count rises by 3, all asking for `datetime.UTC`, which Python 3.10 lacks.
+
+### Residual risk
+
+- Merge time and memory are bounded. The number of steps and the file size are still not.
+- A capture that is terminated leaves `docs/demo.partial/`, which git ignores and the next capture removes.
+- Terminating a capture while it replaces the files can leave a mix of old and new ones. None is missing.
+- Two captures run at once share one recording folder.

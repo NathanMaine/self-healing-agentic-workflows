@@ -27,13 +27,13 @@ A good run means all of the following:
 |------|---------------|
 | Setup | `make test` and `make run` work from a clean clone; the quickstart installs the package before running it. |
 | Bad input | Malformed YAML and JSON produce a one-line error and exit `2` instead of a traceback. |
-| Input limits | The workflow `id` and `name` and each step `id` are capped at 1,000 characters of JSON. This closes a crash on deeply nested ids and unbounded growth from YAML aliases. |
+| Input limits | The workflow `id` and `name` and each step `id` are capped at 1,000 characters of JSON. This closes a crash on deeply nested ids. YAML merge keys may pull in at most 100,000 entries per file, so a short file cannot expand without bound. |
 | Encoding | Workflow files are read as UTF-8 on every system, so names are no longer garbled under another locale. Files in other encodings are rejected. |
 | Dependency floor | Requires PyYAML 6.0.5 or newer. Releases allowed before could hang on nested merge keys or take the wrong value from a merge list. |
 | Silent data loss | Duplicate step ids and repeated keys (such as two `steps:` blocks) are rejected. |
 | Ignored settings | Unsupported keys, such as `retries`, produce a warning. |
 | Truthful records | `success` is computed from the last attempt of every step; events carry a `detail` field; records are marked `simulated`. |
-| Safe writes | Run files are written to a temporary name and renamed. Appends to the evidence log are locked, a half-written earlier line is kept apart from the next record, and a failed write is reported. |
+| Safe writes | Run files are written to a temporary name and renamed. Appends to the evidence log are locked, a half-written earlier line is kept apart from the next record, and a failed write is reported. A closed or full terminal or pipe no longer changes the exit code. |
 
 ![Rejected input and a warning, recorded from the CLI](docs/demo/gifs/02-validation-guardrails.gif)
 
@@ -193,10 +193,13 @@ Installing the package also provides the `shaw` command.
 
 A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique, and a key may not
 appear twice in the same object. Other keys are ignored with a warning. The file is read as UTF-8. The workflow `id`
-and `name` and each step `id` may be at most 1,000 characters when written as JSON, quotes included.
+and `name` and each step `id` may be at most 1,000 characters when written as JSON, quotes included. YAML merge keys
+(`<<`) may pull in at most 100,000 entries per file. At most 20 warnings about ignored keys are printed, each naming
+at most 20 keys.
 
 Exit codes: `0` run succeeded, `1` run recorded but unsuccessful, `2` the workflow is unreadable or invalid, or the
-output could not be written. The simulator always recovers, so `1` does not occur from the CLI today.
+output could not be written. The simulator always recovers, so `1` does not occur from the CLI today. If a message
+cannot be printed, the exit code still says what happened to the run.
 
 ### Tests
 
@@ -218,10 +221,10 @@ python -m playwright install chromium
 python scripts/demo/run_demo_capture.py
 ```
 
-This rewrites `docs/demo/` and then scans the docs, scripts, diff, and media for local identifiers and secrets,
-failing if it finds any. If the capture or the scan fails, `docs/demo/` is put back as it was. The scan reads pixels
-too when `tesseract` is installed. To scan without recapturing, run `python scripts/demo/leak_scan.py`. Content is
-repeatable; file bytes differ between runs.
+This records into `docs/demo.partial/`, then scans the docs, scripts, diff, and media for local identifiers and
+secrets. The files in `docs/demo/` are replaced only if the scan passes. The scan reads pixels too when `tesseract`
+is installed. To scan without recapturing, run `python scripts/demo/leak_scan.py`. Content is repeatable; file bytes
+differ between runs.
 
 ## Limitations
 
