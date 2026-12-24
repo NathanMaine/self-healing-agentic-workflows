@@ -12,8 +12,16 @@ from .loader import load_workflow
 from .runner import execute_workflow
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse writes help and usage errors itself, and on Python 3.10 a closed stream escapes as a traceback."""
+
+    def _print_message(self, message: str, file: TextIO | None = None) -> None:
+        if message:
+            _emit(file or sys.stderr, message, end="")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="shaw", description="Self-Healing Agentic Workflows")
+    parser = _Parser(prog="shaw", description="Self-Healing Agentic Workflows")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="Run a workflow with a retry")
@@ -22,10 +30,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _emit(stream: TextIO, text: str) -> OSError | None:
+def _emit(stream: TextIO | None, text: str, end: str = "\n") -> OSError | None:
     """Print a line. A closed or full stream is returned, not raised: it does not change what happened to the run."""
+    if stream is None:  # closed before Python started, and print() would fall back to stdout
+        return None
     try:
-        print(text, file=stream, flush=True)
+        try:
+            print(text, end=end, file=stream, flush=True)
+        except UnicodeEncodeError:  # such as a non-ASCII path on an ASCII terminal
+            print(text.encode("ascii", "backslashreplace").decode("ascii"), end=end, file=stream, flush=True)
     except OSError as exc:
         # Python flushes the stream again at exit, so point it somewhere that will take the data.
         with contextlib.suppress(OSError, ValueError):  # a stream with no file behind it
@@ -48,6 +61,15 @@ def _fail(message: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    finally:
+        # argparse and logging write for themselves. Flush here, where a failure can still be absorbed.
+        for stream in (sys.stdout, sys.stderr):
+            _emit(stream, "", end="")
+
+
+def _run(argv: list[str] | None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
