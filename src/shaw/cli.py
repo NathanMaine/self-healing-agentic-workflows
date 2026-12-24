@@ -5,7 +5,7 @@ import contextlib
 import os
 import sys
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 from .evidence import write_artifacts
 from .loader import load_workflow
@@ -15,7 +15,7 @@ from .runner import execute_workflow
 class _Parser(argparse.ArgumentParser):
     """argparse writes help and usage errors itself, and on Python 3.10 a closed stream escapes as a traceback."""
 
-    def _print_message(self, message: str, file: TextIO | None = None) -> None:
+    def _print_message(self, message: str, file: Any = None) -> None:
         if message:
             _emit(file or sys.stderr, message, end="")
 
