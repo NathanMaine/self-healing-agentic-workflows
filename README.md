@@ -29,6 +29,7 @@ A good run means all of the following:
 | Bad input | Malformed YAML and JSON produce a one-line error and exit `2` instead of a traceback. |
 | Input limits | The workflow `id` and `name` and each step `id` are capped at 1,000 characters of JSON. This closes a crash on deeply nested ids and unbounded growth from YAML aliases. |
 | Encoding | Workflow files are read as UTF-8 on every system, so names are no longer garbled under another locale. Files in other encodings are rejected. |
+| Dependency floor | Requires PyYAML 6.0.5 or newer. Releases allowed before could hang on nested merge keys or take the wrong value from a merge list. |
 | Silent data loss | Duplicate step ids and repeated keys (such as two `steps:` blocks) are rejected. |
 | Ignored settings | Unsupported keys, such as `retries`, produce a warning. |
 | Truthful records | `success` is computed from the last attempt of every step; events carry a `detail` field; records are marked `simulated`. |
@@ -224,8 +225,9 @@ failing if it finds any. The scan reads pixels too when `tesseract` is installed
 ## Limitations
 
 - Step execution is simulated (see the note at the top).
-- Treat workflow files as trusted input. The number of steps and the file size are not limited, and with PyYAML 6.0.3
-  a short file that nests YAML merge keys (`<<`) can hang the loader.
+- Treat workflow files as trusted input. The number of steps and the file size are not limited.
+- In a YAML merge list such as `<<: [*a, *b]`, `a` should win. With PyYAML 6.0.5 `b` wins instead if it overrides
+  a value that both take from the same mapping, for example when `b` itself merges `a`.
 - File locking and rollback of a failed append apply on POSIX systems. Windows has neither and has not been tested.
 - A process killed between writing the run file and appending its line can leave a run file with no evidence line.
 - CI runs the tests on Linux with Python 3.11 only.

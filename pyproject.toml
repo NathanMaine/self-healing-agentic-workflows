@@ -9,7 +9,8 @@ description = "Self-Healing Agentic Workflows CLI"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "PyYAML>=6.0.1",
+  # 6.0.3 and older can hang on nested merge keys; 6.0.4 reverses the order of a merge list.
+  "PyYAML>=6.0.5",
 ]
 
 [project.scripts]
@@ -18,7 +19,7 @@ shaw = "shaw.cli:main"
 [project.optional-dependencies]
 dev = [
   "pytest>=7.4",
-  "PyYAML>=6.0.1",
+  "PyYAML>=6.0.5",
 ]
 
 [tool.setuptools.packages.find]
