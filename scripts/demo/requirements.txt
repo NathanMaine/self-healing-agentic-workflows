@@ -1,0 +1,2 @@
+# Demo capture only; not a runtime dependency. ffmpeg must be on PATH (or add imageio-ffmpeg).
+playwright==1.57.0
