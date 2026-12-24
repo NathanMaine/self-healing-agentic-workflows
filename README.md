@@ -3,7 +3,139 @@
 Explores agent workflows that can detect failures, attempt recovery,
 and escalate when automation should stop.
 
+Today the repository is `shaw`, a small Python CLI that covers the first part of that idea: it loads a workflow
+file, rejects ambiguous input, plays through a failure and a retry, and writes a record you can audit.
+
+> **Execution is simulated.** No step action is run. The first attempt of the first step is failed on purpose and the
+> retry succeeds. Every record carries `"simulated": true`. Real step execution, retry policies, and escalation are
+> not built yet. Research prototype: see [DISCLAIMER.md](DISCLAIMER.md).
+
+![shaw end-to-end demo with synthetic data](docs/demo/gifs/01-hero-walkthrough.gif)
+
+[Watch the full-resolution video (MP4, about 40 seconds)](docs/demo/videos/01-hero-walkthrough.mp4)
+
+A good run means all of the following:
+
+- the command exits `0`
+- one run file holds every attempt of every step
+- `evidence.jsonl` gained exactly one line for that run
+- anything that went wrong was reported, and never counted as success
+
+## What's new
+
+| Area | Behaviour now |
+|------|---------------|
+| Setup | `make test` and `make run` work from a clean clone; the quickstart installs the package before running it. |
+| Bad input | Malformed YAML and JSON produce a one-line error and exit `2` instead of a traceback. |
+| Silent data loss | Duplicate step ids and repeated keys (such as two `steps:` blocks) are rejected. |
+| Ignored settings | Unsupported keys, such as `retries`, produce a warning. |
+| Truthful records | `success` is computed from the last attempt of every step; events carry a `detail` field; records are marked `simulated`. |
+| Safe writes | Run files are written to a temporary name and renamed. Appends to the evidence log are locked, a half-written earlier line is kept apart from the next record, and a failed write is reported. |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    wf[/"Workflow file<br/>YAML or JSON"/]
+    subgraph shaw["shaw run (one process)"]
+        direction LR
+        cli["cli.py<br/>arguments, exit codes"]
+        loader["loader.py<br/>parse and validate"]
+        runner["runner.py<br/>simulate attempts"]
+        evidence["evidence.py<br/>persist"]
+        cli --> loader --> runner --> evidence
+    end
+    subgraph out["Output directory (--out)"]
+        run[("runs/RUN_ID.json")]
+        log[("evidence.jsonl")]
+    end
+    wf --> loader
+    loader -. "invalid or unreadable: exit 2, nothing written" .-> err["stderr"]
+    evidence --> run
+    evidence --> log
+    evidence -. "cannot write: exit 2" .-> err
+```
+
+- **`cli.py`** parses `run --workflow FILE --out DIR`, prints warnings and errors to stderr with control characters
+  escaped, and sets the exit code.
+- **`loader.py`** is the input boundary. It reads YAML with a safe loader, rejects repeated keys and duplicate step
+  ids, checks that step ids and the workflow id and name can be stored as JSON, and fills in missing ids.
+- **`runner.py`** turns the validated steps into a run record. It executes nothing: it records one injected failure,
+  one recovery, and a success for every other step.
+- **`evidence.py`** is the only writer. It creates the run file, then appends one summary line to the shared log.
+
+### Lifecycle of a step
+
+```mermaid
+stateDiagram-v2
+    [*] --> Attempt1
+    Attempt1 --> Failed: first step only (injected)
+    Attempt1 --> Succeeded: every other step
+    Failed --> Attempt2: one retry
+    Attempt2 --> Recovered
+    Succeeded --> [*]
+    Recovered --> [*]
+```
+
+A run is successful only if the last attempt of every step succeeded.
+
+## Visual walkthrough
+
+Every frame shows real command output produced from synthetic data. Run IDs and timestamps are replaced with fixed
+placeholders.
+
+### 1. Input
+
+A workflow has an `id`, a `name`, and a list of `steps`, each with an `id` and a `name`.
+
+![Command help and a synthetic workflow file](docs/demo/screenshots/01-overview.png)
+
+### 2. Run
+
+One command takes the file and produces one run file, one evidence line, and exit code `0`.
+
+![A successful run and the files it created](docs/demo/screenshots/02-run-workflow.png)
+
+### 3. The run record
+
+The run file keeps the failed attempt next to the recovery, so the history is not flattened into "success".
+
+![Run record showing a simulated failure followed by recovery](docs/demo/screenshots/03-run-record.png)
+
+### 4. The evidence log
+
+JSON workflows behave like YAML ones. `evidence.jsonl` is append-only, with one summary line per run.
+
+![A JSON workflow run and the evidence log](docs/demo/screenshots/04-evidence-log.png)
+
+### 5. Validation guardrails
+
+Input that would be ambiguous or lose data is rejected before anything is written. Keys that have no effect are
+reported instead of silently dropped.
+
+![Guardrail clip](docs/demo/gifs/02-validation-guardrails.gif)
+
+![Three rejected workflows and one warning](docs/demo/screenshots/05-guardrails.png)
+
+### 6. Write safety
+
+The demo leaves a half-written line in the log on purpose. The next record starts on its own line. The fragment stays
+in the file, so readers of the log should skip lines that do not parse. An output path that cannot be written ends in
+an error and exit `2`.
+
+![Write safety clip](docs/demo/gifs/03-write-safety.gif)
+
+![A torn line kept apart from the next record, then a failed write](docs/demo/screenshots/06-write-safety.png)
+
+### 7. Verification
+
+The test suite, followed by every artifact the demo created.
+
+![Test results and produced artifacts](docs/demo/screenshots/07-verification.png)
+
 ## Quickstart
+
+Requires Python 3.10 or newer.
 
 ```bash
 python -m venv .venv
@@ -13,11 +145,56 @@ python -m shaw.cli run --workflow workflows/example.yaml --out out
 ```
 
 Outputs: `out/runs/<run_id>.json` and `out/evidence.jsonl`, including a simulated failure + retry recovery event.
+Installing the package also provides the `shaw` command.
 
-Execution is simulated: no step action is run, and every record carries `"simulated": true`.
+### Configuration
 
-A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique, and a key may not appear twice in the same object. Other keys are ignored with a warning.
+| Option | Meaning |
+|--------|---------|
+| `--workflow FILE` | Workflow in YAML (`.yaml`, `.yml`) or JSON. Required. |
+| `--out DIR` | Output directory. Default: `out`. |
 
-Exit codes: `0` run succeeded, `1` run recorded but unsuccessful, `2` the workflow is unreadable or invalid, or the output could not be written.
+A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique, and a key may not
+appear twice in the same object. Other keys are ignored with a warning.
 
-Run the tests with `make test`.
+Exit codes: `0` run succeeded, `1` run recorded but unsuccessful, `2` the workflow is unreadable or invalid, or the
+output could not be written. The simulator always recovers, so `1` does not occur from the CLI today.
+
+### Tests
+
+Run the tests with `make test`, or:
+
+```bash
+pip install -e ".[dev]"
+pytest -q
+```
+
+### Reproduce the demo
+
+The demo runs the CLI in a temporary directory with a minimal environment and synthetic data. It starts no server.
+It needs `ffmpeg` on `PATH` (or `pip install imageio-ffmpeg`), and a one-time browser download for Playwright.
+
+```bash
+pip install -e ".[dev]" -r scripts/demo/requirements.txt
+python -m playwright install chromium
+python scripts/demo/run_demo_capture.py
+```
+
+This rewrites `docs/demo/` and then scans the docs, scripts, diff, and media for local identifiers and secrets,
+failing if it finds any. The scan reads pixels too when `tesseract` is installed. To scan without recapturing, run
+`python scripts/demo/leak_scan.py`. Content is repeatable; file bytes differ between runs.
+
+## Limitations
+
+- Step execution is simulated (see the note at the top).
+- Treat workflow files as trusted input. A step id nested about a thousand levels deep ends in a traceback and exit
+  `1` with nothing recorded, and YAML aliases in an id or name can expand into a very large run file.
+- File locking and rollback of a failed append apply on POSIX systems. Windows has neither and has not been tested.
+- A process killed between writing the run file and appending its line can leave a run file with no evidence line.
+- CI runs the tests on Linux with Python 3.11 only.
+
+The [audit record](AUDIT_AND_PLAN.md) lists the open product decisions and the remaining backlog.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
