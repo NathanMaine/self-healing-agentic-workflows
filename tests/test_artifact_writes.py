@@ -130,13 +130,12 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX files and
 
 # A child inherits ignored signals, for example under nohup or as a background job.
 DEFAULT_SIGNALS = (
-    "import signal\n"
+    "import os, signal\n"
     "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
     "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
     "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
-    "signal.signal(signal.SIGQUIT, signal.SIG_DFL)\n"
-    "import resource\n"  # SIGQUIT would otherwise leave a core file behind
-    "resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))\n"
+    # The default SIGQUIT action makes macOS file a crash report and show a "quit unexpectedly" dialog.
+    "signal.signal(signal.SIGQUIT, lambda number, frame: os._exit(128 + number))\n"
 )
 
 
