@@ -11,17 +11,22 @@ except ImportError:  # pragma: no cover
 
 # Longest id or name, counted in characters of JSON. It also keeps nesting at 500 levels or fewer.
 MAX_JSON_LENGTH = 1000
+# Entries that YAML merge keys may copy in one file. Aliases let a short file ask for millions.
+MAX_MERGED_ENTRIES = 100_000
+# How much of an ignored key, and how many of them, a warning repeats.
+MAX_WARNING_KEY_LENGTH = 50
+MAX_WARNING_KEYS = 20
 
 
-class _DuplicateKey(ValueError):
-    pass
+class _Rejected(ValueError):
+    """Raised by the parsers' hooks with a message that is ready to show."""
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise _DuplicateKey(f"duplicate key '{key}'")
+            raise _Rejected(f"duplicate key '{key}'")
         result[key] = value
     return result
 
@@ -39,9 +44,24 @@ if yaml is not None:
             for key, _ in node.value:
                 if isinstance(key, yaml.ScalarNode):
                     if (key.tag, key.value) in seen:
-                        raise _DuplicateKey(f"duplicate key '{key.value}' at line {key.start_mark.line + 1}")
+                        raise _Rejected(f"duplicate key '{key.value}' at line {key.start_mark.line + 1}")
                     seen.add((key.tag, key.value))
             return node
+
+        merged_entries = 0
+
+        def flatten_mapping(self, node):
+            # Counted before PyYAML copies them. A source is flattened first so that its size is final.
+            for key, value in node.value:
+                if key.tag != "tag:yaml.org,2002:merge":
+                    continue
+                for source in value.value if isinstance(value, yaml.SequenceNode) else [value]:
+                    if isinstance(source, yaml.MappingNode):  # anything else is refused by PyYAML
+                        self.flatten_mapping(source)
+                        self.merged_entries += len(source.value)
+                        if self.merged_entries > MAX_MERGED_ENTRIES:  # stop before reading further sources
+                            raise _Rejected(f"YAML merge keys copy more than {MAX_MERGED_ENTRIES} entries")
+            super().flatten_mapping(node)
 
 
 def _read_structured_file(path: Path) -> Dict[str, Any]:
@@ -49,7 +69,7 @@ def _read_structured_file(path: Path) -> Dict[str, Any]:
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
         try:
             return yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
-        except _DuplicateKey:
+        except _Rejected:
             raise
         except yaml.YAMLError as exc:
             mark = getattr(exc, "problem_mark", None)
@@ -99,7 +119,13 @@ def _normalize_steps(steps: list[Any]) -> list[dict]:
 
 def _ignored_key_warnings(where: str, data: dict, supported: set[str]) -> list[str]:
     ignored = sorted(str(key) for key in data if key not in supported)
-    return [f"{where}: ignoring unsupported keys: {', '.join(ignored)}"] if ignored else []
+    if not ignored:
+        return []
+    names = [key if len(key) <= MAX_WARNING_KEY_LENGTH else f"{key[:MAX_WARNING_KEY_LENGTH]}..."
+             for key in ignored[:MAX_WARNING_KEYS]]
+    if len(ignored) > MAX_WARNING_KEYS:
+        names.append(f"and {len(ignored) - MAX_WARNING_KEYS} more")
+    return [f"{where}: ignoring unsupported keys: {', '.join(names)}"]
 
 
 def load_workflow(path: Path) -> Dict[str, Any]:
