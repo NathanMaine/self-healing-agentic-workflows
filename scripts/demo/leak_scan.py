@@ -94,9 +94,19 @@ def build_blocklist() -> list[tuple[str, str]]:
     return [(label, value) for label, value in local_identifiers() if len(value) >= 4]
 
 
+# A short user name also sits inside ordinary words, so these only count when they stand alone.
+WHOLE_WORD = {"os user name", "git email local part"}
+
+
+def _contains(lowered: str, label: str, value: str) -> bool:
+    if label not in WHOLE_WORD:
+        return value.lower() in lowered
+    return re.search(rf"(?<![a-z0-9]){re.escape(value.lower())}(?![a-z0-9])", lowered) is not None
+
+
 def find_leaks(text: str, blocklist: list[tuple[str, str]], min_match: int = 0) -> list[str]:
     lowered = text.lower()
-    found = [label for label, value in blocklist if value.lower() in lowered]
+    found = [label for label, value in blocklist if _contains(lowered, label, value)]
     found += [label for label, pattern in PATTERNS.items()
               if any(len(m[0]) >= min_match for m in re.finditer(pattern, text))]
     return found

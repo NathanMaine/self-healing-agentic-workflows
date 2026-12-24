@@ -9,6 +9,9 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None
 
+# Longest id or name, counted in characters of JSON. It also keeps nesting at 500 levels or fewer.
+MAX_JSON_LENGTH = 1000
+
 
 class _DuplicateKey(ValueError):
     pass
@@ -42,7 +45,7 @@ if yaml is not None:
 
 
 def _read_structured_file(path: Path) -> Dict[str, Any]:
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
         try:
             return yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
@@ -64,10 +67,18 @@ def _read_structured_file(path: Path) -> Dict[str, Any]:
 
 def _json_key(value: Any, where: str) -> str:
     """Encode an id or name as strict JSON, since it has to survive into the artifacts."""
+    length = 0
     try:
-        return json.dumps(value, allow_nan=False)
+        # Measured piece by piece, so that a few YAML aliases cannot expand into gigabytes first.
+        for chunk in json.JSONEncoder(ensure_ascii=False, allow_nan=False).iterencode(value):
+            length += len(chunk)
+            if length > MAX_JSON_LENGTH:
+                break
+        if length <= MAX_JSON_LENGTH:
+            return json.dumps(value, allow_nan=False)  # escaped exactly as the artifacts will be
     except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError(f"{where} cannot be stored as JSON") from exc
+    raise ValueError(f"{where} is longer than {MAX_JSON_LENGTH} characters as JSON")
 
 
 def _normalize_steps(steps: list[Any]) -> list[dict]:

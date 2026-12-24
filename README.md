@@ -27,10 +27,14 @@ A good run means all of the following:
 |------|---------------|
 | Setup | `make test` and `make run` work from a clean clone; the quickstart installs the package before running it. |
 | Bad input | Malformed YAML and JSON produce a one-line error and exit `2` instead of a traceback. |
+| Input limits | The workflow `id` and `name` and each step `id` are capped at 1,000 characters of JSON. This closes a crash on deeply nested ids and unbounded growth from YAML aliases. |
+| Encoding | Workflow files are read as UTF-8 on every system, so names are no longer garbled under another locale. Files in other encodings are rejected. |
 | Silent data loss | Duplicate step ids and repeated keys (such as two `steps:` blocks) are rejected. |
 | Ignored settings | Unsupported keys, such as `retries`, produce a warning. |
 | Truthful records | `success` is computed from the last attempt of every step; events carry a `detail` field; records are marked `simulated`. |
 | Safe writes | Run files are written to a temporary name and renamed. Appends to the evidence log are locked, a half-written earlier line is kept apart from the next record, and a failed write is reported. |
+
+![Rejected input and a warning, recorded from the CLI](docs/demo/gifs/02-validation-guardrails.gif)
 
 ## Architecture
 
@@ -59,10 +63,44 @@ flowchart LR
 - **`cli.py`** parses `run --workflow FILE --out DIR`, prints warnings and errors to stderr with control characters
   escaped, and sets the exit code.
 - **`loader.py`** is the input boundary. It reads YAML with a safe loader, rejects repeated keys and duplicate step
-  ids, checks that step ids and the workflow id and name can be stored as JSON, and fills in missing ids.
+  ids, checks that step ids and the workflow id and name fit in 1,000 characters of JSON, and fills in missing ids.
 - **`runner.py`** turns the validated steps into a run record. It executes nothing: it records one injected failure,
   one recovery, and a success for every other step.
 - **`evidence.py`** is the only writer. It creates the run file, then appends one summary line to the shared log.
+
+### Lifecycle of a run
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant CLI as cli.py
+    participant Loader as loader.py
+    participant Runner as runner.py
+    participant Store as evidence.py
+    participant Disk as Output directory
+    User->>CLI: shaw run --workflow FILE --out DIR
+    CLI->>Loader: load_workflow(FILE)
+    alt unreadable, invalid or oversized
+        Loader-->>CLI: error
+        CLI-->>User: message on stderr, exit 2, nothing written
+    else valid
+        Loader-->>CLI: steps and warnings
+        CLI->>Runner: execute_workflow(workflow)
+        Runner->>Runner: injected failure on the first step, one retry
+        Runner-->>CLI: run record
+        CLI->>Store: write_artifacts(record, DIR)
+        Store->>Disk: write a partial run file, then rename it
+        Store->>Disk: lock the log, append one line
+        alt a write fails
+            Store->>Disk: remove the run file
+            Store-->>CLI: error
+            CLI-->>User: message on stderr, exit 2
+        else both written
+            Store-->>CLI: paths
+            CLI-->>User: exit 0 if the run succeeded, else 1
+        end
+    end
+```
 
 ### Lifecycle of a step
 
@@ -113,9 +151,7 @@ JSON workflows behave like YAML ones. `evidence.jsonl` is append-only, with one 
 Input that would be ambiguous or lose data is rejected before anything is written. Keys that have no effect are
 reported instead of silently dropped.
 
-![Guardrail clip](docs/demo/gifs/02-validation-guardrails.gif)
-
-![Three rejected workflows and one warning](docs/demo/screenshots/05-guardrails.png)
+![Five rejected workflows and one warning](docs/demo/screenshots/05-guardrails.png)
 
 ### 6. Write safety
 
@@ -155,7 +191,8 @@ Installing the package also provides the `shaw` command.
 | `--out DIR` | Output directory. Default: `out`. |
 
 A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique, and a key may not
-appear twice in the same object. Other keys are ignored with a warning.
+appear twice in the same object. Other keys are ignored with a warning. The file is read as UTF-8. The workflow `id`
+and `name` and each step `id` may be at most 1,000 characters when written as JSON, quotes included.
 
 Exit codes: `0` run succeeded, `1` run recorded but unsuccessful, `2` the workflow is unreadable or invalid, or the
 output could not be written. The simulator always recovers, so `1` does not occur from the CLI today.
@@ -187,8 +224,8 @@ failing if it finds any. The scan reads pixels too when `tesseract` is installed
 ## Limitations
 
 - Step execution is simulated (see the note at the top).
-- Treat workflow files as trusted input. A step id nested about a thousand levels deep ends in a traceback and exit
-  `1` with nothing recorded, and YAML aliases in an id or name can expand into a very large run file.
+- Treat workflow files as trusted input. The number of steps and the file size are not limited, and with PyYAML 6.0.3
+  a short file that nests YAML merge keys (`<<`) can hang the loader.
 - File locking and rollback of a failed append apply on POSIX systems. Windows has neither and has not been tested.
 - A process killed between writing the run file and appending its line can leave a run file with no evidence line.
 - CI runs the tests on Linux with Python 3.11 only.

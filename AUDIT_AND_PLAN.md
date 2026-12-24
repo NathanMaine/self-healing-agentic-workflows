@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -41,9 +41,20 @@ Same environment and commands.
 | ruff (isolated defaults) | 13 errors |
 | mypy | 3 errors in 2 files |
 
+### Run 3 baseline (`22f40db`)
+
+Python 3.12.8, scratch venv outside the repo (pytest 9.2.0, PyYAML 6.0.5, ruff 0.17.8, mypy 2.5.0).
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests | `pytest -q -p no:cacheprovider` | 59 passed, 0 failed |
+| Lint | `ruff check --isolated --no-cache src tests` | 13 errors |
+| Lint, demo scripts | `ruff check --isolated --no-cache scripts` | clean |
+| Types | `mypy --config-file=/dev/null --cache-dir=/dev/null src` | 2 errors in 1 file; 3 in 2 files with `types-PyYAML` installed, which matches runs 1 and 2 |
+
 ## 3. Prioritized Findings
 
-Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, and to `f9fe142` for F10, F15, F18 and F19.
+Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, and to `22f40db` for F22 and F23.
 
 | ID | Severity | Status | Category | Location | Gap / Failure Mode | Proposed Fix | Verification Method |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -61,13 +72,15 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, and to `f9fe1
 | F12 | P2 | DEFERRED | CI coverage | `.github/workflows/ci.yml:19-20`, `tests/test_shaw_cli.py:6` | No lint or type gate; tests import via `sys.path`, so the installed `shaw` entrypoint is never exercised. | Add CI steps and an entrypoint smoke test. | CI run. |
 | F13 | P2 | COMPLETED (R1) | Repo hygiene | repo root | No `.gitignore`, so the quickstart leaves `.venv/`, `out/`, and `*.egg-info` untracked. | Add a minimal `.gitignore`. | `git status` after quickstart. |
 | F14 | P3 | DEFERRED | Lint and type debt | `runner.py:8`, `loader.py:5-10` | `any` used as a type, deprecated `typing` aliases (the unused local at `runner.py:17` was removed by R3). | Modernize annotations. | ruff and mypy clean. |
-| F15 | P2 (was P3) | DEFERRED | Portability | `loader.py:14`, `evidence.py:13` | File I/O uses the host encoding. Reproduced: under an ISO-8859-1 locale a UTF-8 name is recorded as mojibake with exit 0. Raised to P2; not reachable on a UTF-8 host. | `encoding="utf-8"`. | Non-ASCII round-trip test. |
+| F15 | P2 (was P3) | COMPLETED (R8) | Portability | `loader.py:14`, `evidence.py:13` | File I/O uses the host encoding. Reproduced: under an ISO-8859-1 locale a UTF-8 name is recorded as mojibake with exit 0. Raised to P2; not reachable on a UTF-8 host. | `encoding="utf-8"`. | Non-ASCII round-trip test. |
 | F16 | P3 | DEFERRED | Docs drift | `.specify/memory/constitution.md` | Unfilled Spec Kit template sits beside the real `memory/constitution.md`. | Fill or point to the real one. | Review. |
 | F17 | P3 | DEFERRED | Dead code | `cli.py:34-35`, `loader.py:7-17` | Unreachable help fallback; JSON-only fallback for a hard dependency. | Remove. | Tests. |
 | F18 | P1 | COMPLETED (R5) | Silent step loss | `loader.py:14-25` | Duplicate mapping keys are accepted and the last one wins. A file with two `steps:` blocks runs only the second and reports success; `id: a` then `id: b` in one step drops `a`. Same for JSON. Missed by run 1. | Reject duplicate keys in YAML and JSON; keep YAML merge overrides working. | CLI tests. |
-| F19 | P2 | DEFERRED | Resource limit | `loader.py:32-37` | YAML aliases in an id or name expand at serialization: a 244-byte file wrote a 22 MB run record, and each further alias level multiplies it by 10. | Cap the encoded size of ids and names (needs an agreed limit). | Size-limit test. |
-| F21 | P2 | DEFERRED | Crash on deep nesting | `evidence.py` `write_artifacts`, `cli.py` `main` | A step id nested about 1000 deep passes the loader, then `json.dumps(indent=2)` raises `RecursionError`: traceback, exit 1, nothing recorded. Reproduced on Python 3.12. | Limit id and name depth in the loader (pairs with F19). | CLI test. |
+| F19 | P2 | COMPLETED (R7) | Resource limit | `loader.py:32-37` | YAML aliases in an id or name expand at serialization: a 244-byte file wrote a 22 MB run record, and each further alias level multiplies it by 10. | Cap the encoded size of ids and names (needs an agreed limit). | Size-limit test. |
+| F21 | P2 | COMPLETED (R7) | Crash on deep nesting | `evidence.py` `write_artifacts`, `cli.py` `main` | A step id nested about 1000 deep passes the loader, then `json.dumps(indent=2)` raises `RecursionError`: traceback, exit 1, nothing recorded. Reproduced on Python 3.12. | Limit id and name depth in the loader (pairs with F19). | CLI test. |
 | F20 | P3 | DEFERRED | Edge case | `loader.py` `_UniqueKeyLoader` | Keys are compared as written, so `{yes: a, true: b}` or `{1: a, 0x1: b}` still keep one, and `{1: a, '1': b}` writes duplicate JSON keys. Only matters for a mapping used as an id or name. | Compare constructed keys. | CLI test. |
+| F22 | P3 | DEFERRED | Parsed but unused | `loader.py:108`, `runner.py:23-33` | A step `name` is accepted without warning and never written; the run record identifies steps by id only, although the demo input gives every step a name. | Add `name` to each event (additive schema change). | Event content test. |
+| F23 | P2 | DEFERRED | Resource limit in a dependency | `pyproject.toml:12`, `loader.py:45` | With PyYAML 6.0.3, nested merge keys expand exponentially: a 544-byte file was still loading after 40 seconds. PyYAML 6.0.5 handles it. The allowed floor is 6.0.1. | Raise the floor after confirming the first fixed release. | Timed CLI test. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -83,15 +96,21 @@ Run 2 (only two findings met the P0/P1 bar; P2 and P3 items stay queued):
 5. **R5:** Reject duplicate keys (F18). COMPLETED: `tests/test_duplicate_keys.py` (5 red, then green).
 6. **R6:** Keep the evidence log readable and artifact writes all-or-nothing (F10). COMPLETED: `tests/test_artifact_writes.py` (3 red, then green; lock test confirmed by mutation).
 
+Run 3 (no P0 or P1 finding was left to fix apart from the open decision OD1, so these are P2 items from the backlog and are not raised to meet a count):
+
+7. **R7:** Limit each id and name to 1,000 characters of JSON, checked piece by piece (F19, F21). COMPLETED: `tests/test_input_limits.py` (5 red, then green; a sixth test guards duplicate detection).
+8. **R8:** Read the workflow file as UTF-8 (F15). COMPLETED: `tests/test_input_limits.py` (2 red, then green).
+
 ## 5. Deferred Backlog and Open Product Questions
 
-Backlog, in order: F15, F12, F19, F14, F16, F17, F20.
+Backlog, in order: F12, F23, F14, F22, F16, F17, F20.
 
 Open decisions (not mutated, because intent cannot be verified from the repo):
 
 - **OD1: What does a step execute?** Shell command, Python callable, or agent/tool call. This blocks real failure detection, validators, retries, and escalation, and it sets the security model (command and path safety, timeouts, cleanup).
 - **OD2: Retry, fallback, and escalation schema.** Per-step or per-workflow; backoff and timeout defaults; what "escalate" emits and who receives it.
 - **OD3: Should unknown step keys become errors?** R4 warns only, to avoid breaking existing workflow files.
+- **OD4: Is 1,000 characters the right limit for an id or name?** R7 chose it; nothing in the repo states a limit. It is `MAX_JSON_LENGTH` in `loader.py`. Raising it above about 2,000 would also need a separate nesting limit to keep F21 fixed.
 
 ## 6. Independent Review Follow-up
 
@@ -160,3 +179,31 @@ The repair pass was verified by tests, mutation checks and the random-input run.
 - Windows has no locking or rollback here, and was only type-checked, never run.
 - `SIGTERM` or `SIGKILL` between the rename and the append can still leave a run file with no evidence line.
 - Deeply nested YAML mappings are now rejected at about 330 levels instead of about 490.
+
+## 9. Run 3: Review Follow-up and Final Health
+
+A separate review agent found one regression in the first version of R7: two ids that are written identically to the artifacts (a surrogate pair and the character it spells) were no longer treated as duplicates, so two steps merged in the record. Fixed, red test first. The repair was verified by the full test matrix and the random-input run; it was not reviewed a second time.
+
+### Behavior changes to accept or reject
+
+- An id or name longer than 1,000 characters of JSON, quotes included, is now rejected with exit 2. This also caps nesting at 500 levels.
+- The workflow file is read as UTF-8 on every system. A file in another encoding, which used to load under a matching locale, is now rejected.
+
+### Health
+
+| Check | Run 3 baseline | Final |
+| --- | --- | --- |
+| Tests, Python 3.12 (macOS) | 59 passed | 67 passed |
+| Tests, Python 3.10, 3.11, 3.13 (macOS) | not run | 67 passed on each |
+| Tests, Python 3.12 with PyYAML 6.0.3 | not run | 67 passed |
+| Tests, Python 3.11 (Linux container), and `make run` | not run | 67 passed, pass |
+| ruff (isolated defaults, `src` and `tests`) | 13 errors | 13 errors |
+| mypy without `types-PyYAML` (darwin, linux, win32 at final) | 2 errors | 2 errors |
+| Seeded random-input run, 20,000 files | not re-run | 0 crashes (19,544 rejected with exit 2, 456 ran) |
+
+### Residual risk
+
+- Step count and file size are not limited.
+- F23 applies to installs that already have PyYAML 6.0.3.
+- A JSON file that starts with a byte order mark is rejected, as before.
+- The media under `docs/demo/` was regenerated after these fixes and shows the current behavior.
