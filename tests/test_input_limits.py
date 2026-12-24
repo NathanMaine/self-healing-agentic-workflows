@@ -91,7 +91,7 @@ def test_alias_expansion_is_rejected_before_it_is_built(tmp_path, capsys):
     finally:
         tracemalloc.stop()
 
-    assert_rejected(code, out_dir, capsys.readouterr().err, "workflow 'name' is longer than 1000 characters")
+    assert_rejected(code, out_dir, capsys.readouterr().err, "YAML aliases are not supported")
     assert peak < 3_000_000
 
 

@@ -11,8 +11,6 @@ except ImportError:  # pragma: no cover
 
 # Longest id or name, counted in characters of JSON. It also keeps nesting at 500 levels or fewer.
 MAX_JSON_LENGTH = 1000
-# Entries that YAML merge keys may pull in across one file. Aliases let a short file ask for millions.
-MAX_MERGED_ENTRIES = 100_000
 # How much of an ignored key, and how many of them, a warning repeats.
 MAX_WARNING_KEY_LENGTH = 50
 MAX_WARNING_KEYS = 20
@@ -36,11 +34,20 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 if yaml is not None:
 
     class _UniqueKeyLoader(yaml.SafeLoader):
-        """SafeLoader that refuses a repeated key instead of silently keeping the last one."""
+        """SafeLoader that refuses repeated keys, aliases and merge keys.
+
+        A repeated key would silently keep only the last value. An alias repeats earlier content, so a short
+        file could stand for gigabytes.
+        """
+
+        def get_event(self):
+            # Refused as the event is read, so nothing is built from it and nesting costs no extra stack.
+            event = super().get_event()
+            if isinstance(event, yaml.events.AliasEvent):
+                raise _Rejected(f"YAML aliases are not supported (line {event.start_mark.line + 1})")
+            return event
 
         def compose_mapping_node(self, anchor):
-            # Checked before merges are expanded, so overriding a merged key stays legal. A second
-            # "<<" is a duplicate too (later keys would win); "<<: [*a, *b]" merges several.
             node = super().compose_mapping_node(anchor)
             seen = set()
             for key, _ in node.value:
@@ -50,19 +57,11 @@ if yaml is not None:
                     seen.add((key.tag, key.value))
             return node
 
-        merge_depth = 0
-        merged_entries = 0
-
         def flatten_mapping(self, node):
-            # PyYAML calls this again for each mapping it is about to merge into another one, and
-            # copies that mapping's entries only after the call returns. So count them on the way out.
-            self.merge_depth += 1
+            for key, _ in node.value:
+                if key.tag == "tag:yaml.org,2002:merge":
+                    raise _Rejected(f"YAML merge keys (<<) are not supported (line {key.start_mark.line + 1})")
             super().flatten_mapping(node)
-            self.merge_depth -= 1
-            if self.merge_depth:
-                self.merged_entries += max(1, len(node.value))  # an empty mapping still costs a visit
-                if self.merged_entries > MAX_MERGED_ENTRIES:
-                    raise _Rejected(f"YAML merge keys pull in more than {MAX_MERGED_ENTRIES} entries")
 
 
 def _read_structured_file(path: Path) -> Dict[str, Any]:
@@ -90,7 +89,7 @@ def _json_key(value: Any, where: str) -> str:
     """Encode an id or name as strict JSON, since it has to survive into the artifacts."""
     length = 0
     try:
-        # Measured piece by piece, so that a few YAML aliases cannot expand into gigabytes first.
+        # Measured piece by piece, so that measuring stops at the limit however large the value is.
         for chunk in json.JSONEncoder(ensure_ascii=False, allow_nan=False).iterencode(value):
             length += len(chunk)
             if length > MAX_JSON_LENGTH:

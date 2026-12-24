@@ -27,13 +27,13 @@ A good run means all of the following:
 |------|---------------|
 | Setup | `make test` and `make run` work from a clean clone; the quickstart installs the package before running it. |
 | Bad input | Malformed YAML and JSON produce a one-line error and exit `2` instead of a traceback. |
-| Input limits | The workflow `id` and `name` and each step `id` are capped at 1,000 characters of JSON. This closes a crash on deeply nested ids. YAML merge keys may pull in at most 100,000 entries per file, so a short file cannot expand without bound. |
+| Input limits | The workflow `id` and `name` and each step `id` are capped at 1,000 characters of JSON. This closes a crash on deeply nested ids. YAML aliases and merge keys are rejected, so a file cannot repeat its own content. |
 | Encoding | Workflow files are read as UTF-8 on every system, so names are no longer garbled under another locale. Files in other encodings are rejected. |
-| Dependency floor | Requires PyYAML 6.0.5 or newer. Releases allowed before could hang on nested merge keys or take the wrong value from a merge list. |
+| Dependency floor | Requires PyYAML 6.0.5 or newer. Older releases mishandle merge keys, which are now rejected outright. |
 | Silent data loss | Duplicate step ids and repeated keys (such as two `steps:` blocks) are rejected. |
 | Ignored settings | Unsupported keys, such as `retries`, produce a warning. |
 | Truthful records | `success` is computed from the last attempt of every step; events carry a `detail` field; records are marked `simulated`. |
-| Safe writes | Run files are written to a temporary name and renamed. Appends to the evidence log are locked, a half-written earlier line is kept apart from the next record, and a failed write is reported. A closed or full terminal or pipe no longer changes the exit code. |
+| Safe writes | The evidence log is locked before anything is published. The run file is written to a temporary name, synced to disk and renamed, then its line is appended and synced, where the filesystem supports syncing. A half-written earlier line is kept apart from the next record, and a failed write is reported. A closed or full terminal or pipe no longer changes the exit code. |
 
 ![Rejected input and a warning, recorded from the CLI](docs/demo/gifs/02-validation-guardrails.gif)
 
@@ -193,9 +193,9 @@ Installing the package also provides the `shaw` command.
 
 A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Step ids must be unique, and a key may not
 appear twice in the same object. Other keys are ignored with a warning. The file is read as UTF-8. The workflow `id`
-and `name` and each step `id` may be at most 1,000 characters when written as JSON, quotes included. YAML merge keys
-(`<<`) may pull in at most 100,000 entries per file. At most 20 warnings about ignored keys are printed, each naming
-at most 20 keys.
+and `name` and each step `id` may be at most 1,000 characters when written as JSON, quotes included. YAML aliases
+(`*name`) and merge keys (`<<`) are rejected: write the content out where it is used. At most 20 warnings about
+ignored keys are printed, each naming at most 20 keys.
 
 Exit codes: `0` run succeeded, `1` run recorded but unsuccessful, `2` the workflow is unreadable or invalid, or the
 output could not be written. The simulator always recovers, so `1` does not occur from the CLI today. If a message
@@ -229,11 +229,12 @@ differ between runs.
 ## Limitations
 
 - Step execution is simulated (see the note at the top).
-- Treat workflow files as trusted input. The number of steps and the file size are not limited.
-- In a YAML merge list such as `<<: [*a, *b]`, `a` should win. With PyYAML 6.0.5 `b` wins instead if it overrides
-  a value that both take from the same mapping, for example when `b` itself merges `a`.
+- Treat workflow files as trusted input. The number of steps and the file size are not limited, and the run file is
+  indented, so an id nested hundreds of levels deep is written at hundreds of times its input size.
 - File locking and rollback of a failed append apply on POSIX systems. Windows has neither and has not been tested.
-- A process killed between writing the run file and appending its line can leave a run file with no evidence line.
+- `SIGINT`, `SIGTERM` and `SIGHUP` wait until both files are written, except when the log is a pipe or device. A forced
+  kill (`SIGKILL`) or a power failure between the two can still leave a run file with no evidence line, and nothing
+  reports it. Windows holds no signals.
 - CI runs the tests on Linux with Python 3.11 only.
 
 The [audit record](AUDIT_AND_PLAN.md) lists the open product decisions and the remaining backlog.

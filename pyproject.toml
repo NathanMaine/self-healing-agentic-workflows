@@ -9,7 +9,7 @@ description = "Self-Healing Agentic Workflows CLI"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  # 6.0.3 and older can hang on nested merge keys; 6.0.4 reverses the order of a merge list.
+  # Older releases mishandle merge keys. Merge keys are rejected now, and the floor is kept.
   "PyYAML>=6.0.5",
 ]
 

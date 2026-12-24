@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -93,12 +93,15 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F22 | P3 | DEFERRED | Parsed but unused | `loader.py:108`, `runner.py:23-33` | A step `name` is accepted without warning and never written; the run record identifies steps by id only, although the demo input gives every step a name. | Add `name` to each event (additive schema change). | Event content test. |
 | F23 | P2 | COMPLETED (R9) | Resource limit in a dependency | `pyproject.toml:12`, `loader.py:45` | With PyYAML 6.0.3 or older, nested merge keys expand exponentially: an 835-byte file was still loading after 15 seconds. 6.0.4 and 6.0.5 load it at once. The allowed floor was 6.0.1. | Raise the floor to 6.0.5 (not 6.0.4, see F24). | Floor test and timed load test. |
 | F24 | P2 | COMPLETED (R9) | Silent wrong value in a dependency | `pyproject.toml:12`, `loader.py:51` | With PyYAML 6.0.4, which the floor allowed, `<<: [*a, *b]` takes the value from `b` instead of `a`: the wrong step id is recorded with exit 0. | Same floor. | Floor test and recorded step id test. |
-| F25 | P3 | OPEN DECISION (OD5) | Silent wrong value in a dependency | `loader.py:51` | With PyYAML 6.0.5, the latest release, `<<: [*a, *b]` still takes the value from `b` when `b` overrides a value that both take from the same mapping (`b` merges `a`, or both merge a common base). 6.0.3 took `a`, as the YAML merge rule says. | Needs an upstream fix, or the loader doing its own merge. | Not mutated in this run. |
+| F25 | P3 | COMPLETED (R15) | Silent wrong value in a dependency | `loader.py:51` | With PyYAML 6.0.5, the latest release, `<<: [*a, *b]` still takes the value from `b` when `b` overrides a value that both take from the same mapping (`b` merges `a`, or both merge a common base). 6.0.3 took `a`, as the YAML merge rule says. | Needs an upstream fix, or the loader doing its own merge. | Not mutated in this run. |
 | F26 | P3 | COMPLETED (R10) | Demo tooling | `scripts/demo/run_demo_capture.py:322-334` | The capture deletes the committed media before recording starts, so a later failure (such as a missing browser) leaves them deleted and the README images broken until restored from git. Reproduced by test. | Keep a copy and put it back unless the capture finishes. | Failed step and failed scan tests. |
 | F27 | P2 | COMPLETED (R11) | Demo tooling | `scripts/demo/run_demo_capture.py:316-372` | R10 restored the media in a `finally` block, which `SIGTERM` skips, so a terminated capture still left it deleted. | Record and scan to the side, then replace file by file. | Capture tests, and a real capture sent `SIGTERM`. |
 | F28 | P2 | COMPLETED (R12) | Error mapping | `cli.py:22-30,51-52` | A closed output pipe turned a saved, successful run into exit 1 or 120. | Write through one function that absorbs stream errors. | `tests/test_closed_output.py`. |
 | F29 | P2 | COMPLETED (R13) | Resource limit | `loader.py:29-44,100-119` | Merging one mapping into many steps grew warnings and memory with the square of the input. A 66 KB file printed 26 MB. | Limit what merges pull in, and shorten warnings. | `tests/test_merge_growth.py`. |
 | F30 | P2 | COMPLETED (R14) | Verification blind spot | `tests/test_run_record.py` | Constant run ids, dropped record fields and a hard-coded `success` in the evidence line all passed the suite. | Assert every field. | Each defect introduced on purpose now fails a test. |
+| F31 | P2 | COMPLETED (R15) | Resource limit | `loader.py` `_UniqueKeyLoader` | R13 limited merge keys only. Aliases without them still repeated content: a 55 KB file used 489 MB and a 7 KB file wrote 141 MB. | Reject aliases and merge keys (approved: merge support is removed). | `tests/test_yaml_aliases.py`. |
+| F32 | P2 | COMPLETED (R16) | Partial failure | `evidence.py` `write_artifacts` | The run file was published before the log was locked, so `SIGTERM` during a wait of up to 30 seconds left a successful run file with no line. A late `close()` error did the reverse. Nothing was synced. | Lock first, hold stop signals across both writes, sync both. | `tests/test_artifact_writes.py`. |
+| F33 | P2 | COMPLETED (R17) | Verification blind spot | `scripts/demo/leak_scan.py`, `run_demo_capture.py` | With most detection removed from the scan that gates publishing, every test passed. | Test each pattern and check, and the capture's own refusals. | `tests/test_leak_scan.py`, `tests/test_demo_capture.py`. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -134,6 +137,12 @@ Run 5 (four findings from a separate audit of `51915c6`):
 13. **R13:** Limit merge keys to 100,000 entries and shorten warnings (F29).
 14. **R14:** Assert every field of the run record and evidence line (F30).
 
+Run 6 (three findings from a second separate audit, of `793f435`):
+
+15. **R15:** Reject YAML aliases and merge keys (F31, which also closes F25).
+16. **R16:** Publish the run file and its line together (F32).
+17. **R17:** Test the leak scan and the capture gates (F33).
+
 ## 5. Deferred Backlog and Open Product Questions
 
 Backlog, in order: F12, F14, F22, F16, F17, F20.
@@ -144,7 +153,7 @@ Open decisions (not mutated, because intent cannot be verified from the repo):
 - **OD2: Retry, fallback, and escalation schema.** Per-step or per-workflow; backoff and timeout defaults; what "escalate" emits and who receives it.
 - **OD3: Should unknown step keys become errors?** R4 warns only, to avoid breaking existing workflow files.
 - **OD4: Is 1,000 characters the right limit for an id or name?** R7 chose it; nothing in the repo states a limit. It is `MAX_JSON_LENGTH` in `loader.py`. Raising it above about 2,000 would also need a separate nesting limit to keep F21 fixed.
-- **OD5: Should the loader do its own YAML merge?** It would close F25 and stop merge results depending on the installed PyYAML release, at the cost of replacing a PyYAML internal. Run 4 did not, because the case needs two mappings in one merge list that are built on the same mapping.
+- **OD5: Should the loader do its own YAML merge?** Closed by R15: merge keys are rejected.
 
 ## 6. Independent Review Follow-up
 
@@ -310,3 +319,38 @@ With ruff's default target the count rises by 3, all asking for `datetime.UTC`, 
 - A capture that is terminated leaves `docs/demo.partial/`, which git ignores and the next capture removes.
 - Terminating a capture while it replaces the files can leave a mix of old and new ones. None is missing.
 - Two captures run at once share one recording folder.
+
+## 12. Run 6: Second Audit Follow-up
+
+A separate review of the first version of R15 to R17 found these, fixed before merge with a failing check first:
+
+- The new scan tests ran git with the caller's environment. With `GIT_DIR` set, as inside a git hook, they committed into the real repository.
+- Stop signals were held while writing to a pipe log, so a stalled reader left only `SIGKILL`.
+- Runs that used to succeed failed: a `runs/` folder that cannot be listed, a umask making new files read-only, and a filesystem without `fsync`.
+- The output folder itself was not synced.
+- Nine ways of breaking the scan still passed the suite, including OCR findings and video tags.
+- Two signal tests failed where the parent ignored the signal.
+
+### Behavior changes to accept or reject
+
+- A workflow that uses a YAML alias (`*name`) or merge key (`<<`) is now rejected. Anchors alone are still allowed.
+- `SIGINT`, `SIGTERM` and `SIGHUP` take effect after both files are written, except when the log is a pipe or device.
+- A failed first run can leave an empty `evidence.jsonl`, because the log is opened and locked first.
+
+### Health
+
+| Check | Run 6 baseline | Final |
+| --- | --- | --- |
+| Tests, Python 3.12 (macOS) | 114 passed | 188 passed |
+| Tests, Python 3.10 and 3.13 (macOS), 3.11 (Linux container) | not rerun | 188 passed on each |
+| ruff (isolated, `src`, `tests`, `scripts`, `--target-version py310`) | 11 errors | 11 errors |
+| mypy (`src`, no configuration) | 2 errors | 2 errors |
+
+### Residual risk
+
+- The number of steps and the file size are still not limited, and a deeply nested id is written at hundreds of times its input size.
+- A forced kill or power failure between the two writes can still leave a run file with no line, and nothing detects it.
+- Where the log cannot be locked, a failed append is not cut back, so a line can remain without its run file.
+- The leak scan reports a diff line that adds a pytest decorator as an email address, so a recording made with such a change uncommitted is refused.
+- Open from the same audit: the record cannot be tied to the input that produced it (F22 is part of this), and no step is executed (OD1).
+- Open from the earlier audit: the 1,000-character cap is measured before escaping, and empty or non-string ids are accepted (OD4, F20).

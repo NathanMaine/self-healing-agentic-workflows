@@ -5,9 +5,11 @@ import io
 import json
 import logging
 import os
+import signal
 import stat
 import sys
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 if sys.platform != "win32":
@@ -15,6 +17,7 @@ if sys.platform != "win32":
 
 LOCK_TIMEOUT_SECONDS = 30.0
 _LOCKING_UNSUPPORTED = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENOSYS}
+_SYNC_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 def _lock(fd: int, path: Path) -> bool:
@@ -52,48 +55,107 @@ def _write_all(f: io.FileIO, data: bytes) -> None:
         view = view[f.write(view):]
 
 
-def _append_line(path: Path, line: str) -> None:
-    data = line.encode("utf-8")
-    with path.open("ab", buffering=0) as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            _write_all(f, data)  # a pipe or device: nothing to lock, repair, or roll back
-            return
-        locked = _lock(f.fileno(), path)
-        size = os.fstat(f.fileno()).st_size
-        # An earlier run may have died mid-write; do not glue this record onto its fragment.
-        if size and _ends_mid_line(path):
-            data = b"\n" + data
-        try:
-            _write_all(f, data)
-        except BaseException:
-            if locked:  # without the lock, truncating could remove another run's record
-                f.truncate(size)
+def _sync(fd: int) -> None:
+    """Force what was written to disk. A filesystem that cannot is left to do it in its own time."""
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in _SYNC_UNSUPPORTED:
             raise
 
 
+def _sync_folder(path: Path) -> None:
+    """Force the names in a folder to disk, where the folder can be opened to do it."""
+    if sys.platform == "win32":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except PermissionError:  # it can be written to but not listed
+        return
+    try:
+        _sync(fd)
+    finally:
+        os.close(fd)
+
+
+def _append_line(f: io.FileIO, path: Path, data: bytes, locked: bool) -> None:
+    status = os.fstat(f.fileno())
+    if not stat.S_ISREG(status.st_mode):
+        _write_all(f, data)  # a pipe or device: nothing to repair, flush, or roll back
+        return
+    size = status.st_size
+    # An earlier run may have died mid-write; do not glue this record onto its fragment.
+    if size and _ends_mid_line(path):
+        data = b"\n" + data
+    try:
+        _write_all(f, data)
+        _sync(f.fileno())
+    except BaseException:
+        if locked:  # without the lock, truncating could remove another run's record
+            f.truncate(size)
+        raise
+
+
+@contextmanager
+def _stop_signals_held():
+    """Make a request to stop wait until the block ends. A forced kill cannot be held."""
+    if not hasattr(signal, "pthread_sigmask"):  # Windows
+        yield
+        return
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
 def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
-    """Write the run file and its evidence line, or raise and leave no run file."""
+    """Write the run file and its evidence line, or raise and leave no run file.
+
+    The line goes too, except where the log cannot be locked: cutting it back could remove another run's line.
+    """
     runs_dir = out_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
 
     run_path = runs_dir / f"{run['run_id']}.json"
     partial_path = run_path.with_suffix(".json.partial")
     evidence_path = out_dir / "evidence.jsonl"
-    line = json.dumps({
+    record = json.dumps(run, indent=2)
+    data = (json.dumps({
         "run_id": run["run_id"],
         "workflow_id": run.get("workflow_id"),
         "success": run.get("success", False),
         "simulated": run.get("simulated", True),
         "notes": run.get("notes"),
-    }) + "\n"
+    }) + "\n").encode("utf-8")
 
+    committed = False
     try:
-        partial_path.write_text(json.dumps(run, indent=2))
-        partial_path.replace(run_path)
-        _append_line(evidence_path, line)
-    except BaseException:  # includes Ctrl-C; always re-raised
-        partial_path.unlink(missing_ok=True)
-        run_path.unlink(missing_ok=True)
-        raise
+        with evidence_path.open("ab", buffering=0) as log:
+            # Any wait for another run happens here, before anything is published.
+            regular = stat.S_ISREG(os.fstat(log.fileno()).st_mode)
+            locked = regular and _lock(log.fileno(), evidence_path)
+            # A pipe can block for as long as its reader likes, so there a request to stop must get through.
+            with _stop_signals_held() if regular else nullcontext():
+                try:
+                    with partial_path.open("w", encoding="utf-8") as f:
+                        f.write(record)
+                        f.flush()
+                        _sync(f.fileno())
+                    partial_path.replace(run_path)
+                    _sync_folder(runs_dir)
+                    _sync_folder(out_dir)  # holds the names of the log and of runs/
+                    _append_line(log, evidence_path, data, locked)
+                    committed = True
+                except BaseException:  # always re-raised
+                    partial_path.unlink(missing_ok=True)
+                    run_path.unlink(missing_ok=True)
+                    raise
+    except OSError as exc:
+        if not committed:
+            raise
+        # Both are already on disk, so a late error from close() must not take back only one of them.
+        logging.getLogger(__name__).warning("shaw: warning: closing %s failed: %s", evidence_path, exc)
 
     return run_path, evidence_path
