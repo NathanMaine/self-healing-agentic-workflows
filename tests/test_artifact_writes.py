@@ -130,10 +130,12 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX files and
 
 # A child inherits ignored signals, for example under nohup or as a background job.
 DEFAULT_SIGNALS = (
-    "import signal\n"
+    "import os, signal\n"
     "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
     "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
     "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+    # The default SIGQUIT action makes macOS file a crash report and show a "quit unexpectedly" dialog.
+    "signal.signal(signal.SIGQUIT, lambda number, frame: os._exit(128 + number))\n"
 )
 
 
@@ -252,7 +254,7 @@ def recorded(out_dir):
 
 
 @posix_only
-@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"])
 def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
     setup = (
         "import os, signal\n"
@@ -273,7 +275,7 @@ def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
 
 
 @posix_only
-@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"])
 def test_a_run_stopped_while_waiting_for_the_lock_records_nothing(tmp_path, name):
     import fcntl
 

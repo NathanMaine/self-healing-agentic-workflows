@@ -217,3 +217,15 @@ def test_a_clean_scene_joins_the_transcript():
     demo.play(FakePage("all fine"), demo.Scene("s", "t", "c", []), "1 / 1", [], transcript)
 
     assert transcript == ["all fine"]
+
+
+def test_scrub_gives_the_run_file_hash_a_stable_placeholder(tmp_path):
+    # It differs on every run. The input hash does not, so it stays as recorded.
+    workspace = demo.Workspace(tmp_path)
+    line = '{{"input_sha256": "{}", "run_file_sha256": "{}"}}'
+
+    first = workspace.scrub(line.format("a" * 64, "b" * 64))
+    second = workspace.scrub(line.format("a" * 64, "c" * 64))
+
+    assert first == line.format("a" * 64, "f" * 48 + "0" * 15 + "1")
+    assert second == line.format("a" * 64, "f" * 48 + "0" * 15 + "2")
