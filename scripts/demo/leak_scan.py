@@ -184,7 +184,7 @@ def _scan_media(path: Path, blocklist, problems: list[str], counts: dict, skippe
     problems += [f"{where}: {label} in OCR text" for label in find_leaks(read, blocklist)]
 
 
-def scan(transcript: str = "", skip: Path | None = None) -> tuple[list[str], dict, set[str]]:
+def scan(transcript: str = "", skip: frozenset[Path] = frozenset()) -> tuple[list[str], dict, set[str]]:
     blocklist = build_blocklist()
     problems: list[str] = []
     skipped: set[str] = set()
@@ -194,7 +194,7 @@ def scan(transcript: str = "", skip: Path | None = None) -> tuple[list[str], dic
     for target in TEXT_TARGETS:
         root = REPO / target
         for path in ([root] if root.is_file() else sorted(root.rglob("*"))):
-            if not path.is_file() or "__pycache__" in path.parts or (skip and path.is_relative_to(skip)):
+            if not path.is_file() or "__pycache__" in path.parts or path in skip:
                 continue
             if path.suffix in MEDIA_SUFFIXES:
                 _scan_media(path, blocklist, problems, counts, skipped)

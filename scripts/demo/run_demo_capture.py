@@ -347,12 +347,15 @@ def capture(ffmpeg: str, out: Path) -> int:
 
     for path in sorted(out.rglob("*.*")):
         print(f"{path.stat().st_size:>10,}  {(OUT / path.relative_to(out)).relative_to(REPO)}")
-    # The media being replaced is left out: a problem in it must not block the recording that fixes it.
-    return leak_scan.report(*leak_scan.scan("\n".join(transcript), skip=OUT))
+    # The files being replaced are left out: a problem in one must not block the recording that fixes it.
+    replaced = frozenset(path for folder, pattern in MEDIA for path in (OUT / folder).glob(pattern))
+    return leak_scan.report(*leak_scan.scan("\n".join(transcript), skip=replaced))
 
 
 def publish(staging: Path) -> None:
     """Move a finished recording over the previous one. Each file is replaced in one step."""
+    if not all(any((staging / folder).glob(pattern)) for folder, pattern in MEDIA):
+        raise SystemExit("the recording is incomplete: docs/demo/ was left as it was")
     fresh = {path.relative_to(staging) for path in staging.rglob("*") if path.is_file()}
     for relative in fresh:
         (OUT / relative).parent.mkdir(parents=True, exist_ok=True)

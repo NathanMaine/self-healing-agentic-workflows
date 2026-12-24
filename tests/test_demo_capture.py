@@ -38,7 +38,13 @@ def fake_recording(monkeypatch, scan_problems):
     monkeypatch.setitem(sys.modules, "playwright.sync_api", playwright.sync_api)
     scenes = [demo.Scene(slug, slug, "", []) for slug in ("guardrails", "write-safety")]
     monkeypatch.setattr(demo, "storyboard", lambda workspace: scenes)
-    monkeypatch.setattr(demo, "record", lambda *args, **kwargs: (Path("raw.webm"), 0.0))
+
+    def record(browser, scenes, picks, video_dir, blocklist, transcript, screenshots=None):
+        if screenshots:
+            (screenshots / "02-new.png").write_bytes(b"new")
+        return Path("raw.webm"), 0.0
+
+    monkeypatch.setattr(demo, "record", record)
     monkeypatch.setattr(demo, "encode", lambda ffmpeg, source, lead_in, target: target.write_bytes(b"new"))
     monkeypatch.setattr(leak_scan, "scan", lambda transcript, **kwargs: (scan_problems, {}, set()))
 
@@ -117,3 +123,34 @@ def test_the_scan_judges_the_new_recording_not_the_one_it_replaces(media, monkey
     assert demo.main() == 0
 
     assert (media / "gifs" / "01-hero-walkthrough.gif").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("name", ["notes.md", "videos/old-take.webm", "gifs/sub/extra.gif"])
+def test_a_leak_in_a_file_that_is_not_replaced_still_fails_the_scan(media, monkeypatch, name):
+    real_scan = leak_scan.scan
+    fake_recording(monkeypatch, scan_problems=[])
+    monkeypatch.setattr(leak_scan, "scan", real_scan)
+    monkeypatch.setattr(leak_scan, "REPO", media.parents[1])
+    monkeypatch.setattr(leak_scan, "_git", lambda *args, **kwargs: "")
+    monkeypatch.setattr(leak_scan.shutil, "which", lambda name: None)
+    (media / name).parent.mkdir(parents=True, exist_ok=True)
+    (media / name).write_bytes(("/Us" + "ers/somebody/notes").encode())
+
+    assert demo.main() == 1
+
+
+def test_a_recording_with_missing_files_does_not_replace_anything(media, monkeypatch):
+    # Such as a second capture clearing the shared folder while this one was still scanning.
+    fake_recording(monkeypatch, scan_problems=[])
+
+    def scan(transcript, **kwargs):
+        demo.shutil.rmtree(media.parent / "demo.partial")
+        return [], {}, set()
+
+    monkeypatch.setattr(leak_scan, "scan", scan)
+    before = contents(media)
+
+    with pytest.raises(SystemExit, match="incomplete"):
+        demo.main()
+
+    assert contents(media) == before
