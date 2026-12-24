@@ -2,6 +2,7 @@
 
 Everything runs in a temporary directory with a minimal environment. The CLI has no server,
 so no port is opened. Output lands in docs/demo/ and is leak-scanned before the script exits 0.
+If the capture or the scan fails, docs/demo/ is put back as it was.
 
     pip install -e ".[dev]" -r scripts/demo/requirements.txt
     python -m playwright install chromium
@@ -21,7 +22,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import leak_scan
-from playwright.sync_api import sync_playwright
 
 REPO = leak_scan.REPO
 HARNESS = Path(__file__).with_name("harness.html")
@@ -313,10 +313,11 @@ def encode(ffmpeg: str, source: Path, lead_in: float, target: Path) -> None:
         raise SystemExit(f"{target.name} is {target.stat().st_size} bytes, over the {limit} limit")
 
 
-def main() -> int:
-    ffmpeg = leak_scan.find_ffmpeg()
-    if not ffmpeg:
-        raise SystemExit("ffmpeg is required: install it, or `pip install imageio-ffmpeg`")
+def capture(ffmpeg: str) -> int:
+    """Replace the media under docs/demo/ with a new recording. Returns the leak scan status."""
+    # Imported here so that the tests can load this module without Playwright installed.
+    from playwright.sync_api import sync_playwright
+
     blocklist = leak_scan.build_blocklist()
     screenshots, gifs, videos = OUT / "screenshots", OUT / "gifs", OUT / "videos"
     for folder, pattern in ((screenshots, "*.png"), (gifs, "*.gif"), (videos, "*.mp4")):
@@ -347,12 +348,27 @@ def main() -> int:
 
     for path in sorted(OUT.rglob("*.*")):
         print(f"{path.stat().st_size:>10,}  {path.relative_to(REPO)}")
-    status = leak_scan.report(*leak_scan.scan("\n".join(transcript)))
-    if status:
-        # Do not leave flagged media where it could be staged.
-        for folder in (screenshots, gifs, videos):
-            shutil.rmtree(folder)
-        print("generated media was removed because the scan failed")
+    return leak_scan.report(*leak_scan.scan("\n".join(transcript)))
+
+
+def main() -> int:
+    ffmpeg = leak_scan.find_ffmpeg()
+    if not ffmpeg:
+        raise SystemExit("ffmpeg is required: install it, or `pip install imageio-ffmpeg`")
+    with tempfile.TemporaryDirectory(prefix="platform-demo-previous-") as tmp:
+        previous = Path(tmp) / "demo"
+        if OUT.exists():
+            shutil.copytree(OUT, previous)
+        status = None
+        try:
+            status = capture(ffmpeg)
+        finally:
+            # A failed step, a missing browser or a flagged file must not cost the media that was there.
+            if status != 0:
+                shutil.rmtree(OUT, ignore_errors=True)
+                if previous.exists():
+                    shutil.copytree(previous, OUT)
+                print("capture did not finish: docs/demo/ was put back as it was")
     return status
 
 

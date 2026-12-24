@@ -94,7 +94,7 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F23 | P2 | COMPLETED (R9) | Resource limit in a dependency | `pyproject.toml:12`, `loader.py:45` | With PyYAML 6.0.3 or older, nested merge keys expand exponentially: an 835-byte file was still loading after 15 seconds. 6.0.4 and 6.0.5 load it at once. The allowed floor was 6.0.1. | Raise the floor to 6.0.5 (not 6.0.4, see F24). | Floor test and timed load test. |
 | F24 | P2 | COMPLETED (R9) | Silent wrong value in a dependency | `pyproject.toml:12`, `loader.py:51` | With PyYAML 6.0.4, which the floor allowed, `<<: [*a, *b]` takes the value from `b` instead of `a`: the wrong step id is recorded with exit 0. | Same floor. | Floor test and recorded step id test. |
 | F25 | P3 | OPEN DECISION (OD5) | Silent wrong value in a dependency | `loader.py:51` | With PyYAML 6.0.5, the latest release, `<<: [*a, *b]` still takes the value from `b` when `b` overrides a value that both take from the same mapping (`b` merges `a`, or both merge a common base). 6.0.3 took `a`, as the YAML merge rule says. | Needs an upstream fix, or the loader doing its own merge. | Not mutated in this run. |
-| F26 | P3 | DEFERRED | Demo tooling | `scripts/demo/run_demo_capture.py:322-334` | The capture deletes the committed media before recording starts, so a later failure (such as a missing browser) leaves them deleted and the README images broken until restored from git. Found by reading, not run. | Capture to a temporary folder and swap on success. | Run with the browser unavailable. |
+| F26 | P3 | COMPLETED (R10) | Demo tooling | `scripts/demo/run_demo_capture.py:322-334` | The capture deletes the committed media before recording starts, so a later failure (such as a missing browser) leaves them deleted and the README images broken until restored from git. Reproduced by test. | Keep a copy and put it back unless the capture finishes. | Failed step and failed scan tests. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -119,9 +119,13 @@ Run 4 (no P0 or P1 finding was found apart from the open decision OD1; one chang
 
 9. **R9:** Require PyYAML 6.0.5 or newer (F23, F24). COMPLETED: see section 10.
 
+Demo and README rerun after PR #5:
+
+10. **R10:** Put the previous demo media back when a capture does not finish (F26). COMPLETED: `tests/test_demo_capture.py` (2 red, then green; a third test guards replacement on success).
+
 ## 5. Deferred Backlog and Open Product Questions
 
-Backlog, in order: F12, F14, F22, F16, F17, F20, F26.
+Backlog, in order: F12, F14, F22, F16, F17, F20.
 
 Open decisions (not mutated, because intent cannot be verified from the repo):
 
