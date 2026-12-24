@@ -65,7 +65,7 @@ Same tool versions as run 3, PyYAML 6.0.5 unless stated.
 
 ## 3. Prioritized Findings
 
-Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, to `22f40db` for F22 and F23, to `ae419e0` for F24-F26, and to `51915c6` for F27-F30.
+Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, to `22f40db` for F22 and F23, to `ae419e0` for F24-F26, to `51915c6` for F27-F30, to `793f435` for F31-F33, and to `bd7a647` for F34-F36.
 
 | ID | Severity | Status | Category | Location | Gap / Failure Mode | Proposed Fix | Verification Method |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -89,7 +89,7 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F18 | P1 | COMPLETED (R5) | Silent step loss | `loader.py:14-25` | Duplicate mapping keys are accepted and the last one wins. A file with two `steps:` blocks runs only the second and reports success; `id: a` then `id: b` in one step drops `a`. Same for JSON. Missed by run 1. | Reject duplicate keys in YAML and JSON; keep YAML merge overrides working. | CLI tests. |
 | F19 | P2 | COMPLETED (R7) | Resource limit | `loader.py:32-37` | YAML aliases in an id or name expand at serialization: a 244-byte file wrote a 22 MB run record, and each further alias level multiplies it by 10. | Cap the encoded size of ids and names (needs an agreed limit). | Size-limit test. |
 | F21 | P2 | COMPLETED (R7) | Crash on deep nesting | `evidence.py` `write_artifacts`, `cli.py` `main` | A step id nested about 1000 deep passes the loader, then `json.dumps(indent=2)` raises `RecursionError`: traceback, exit 1, nothing recorded. Reproduced on Python 3.12. | Limit id and name depth in the loader (pairs with F19). | CLI test. |
-| F20 | P3 | DEFERRED | Edge case | `loader.py` `_UniqueKeyLoader` | Keys are compared as written, so `{yes: a, true: b}` or `{1: a, 0x1: b}` still keep one, and `{1: a, '1': b}` writes duplicate JSON keys. Only matters for a mapping used as an id or name. | Compare constructed keys. | CLI test. |
+| F20 | P3 | COMPLETED (R19) | Edge case | `loader.py` `_UniqueKeyLoader` | Keys are compared as written, so `{yes: a, true: b}` or `{1: a, 0x1: b}` still keep one, and `{1: a, '1': b}` writes duplicate JSON keys. Only matters for a mapping used as an id or name. | Closed: ids and names must be strings, so no mapping reaches an artifact. | `tests/test_input_validation.py`. |
 | F22 | P3 | DEFERRED | Parsed but unused | `loader.py:108`, `runner.py:23-33` | A step `name` is accepted without warning and never written; the run record identifies steps by id only, although the demo input gives every step a name. | Add `name` to each event (additive schema change). | Event content test. |
 | F23 | P2 | COMPLETED (R9) | Resource limit in a dependency | `pyproject.toml:12`, `loader.py:45` | With PyYAML 6.0.3 or older, nested merge keys expand exponentially: an 835-byte file was still loading after 15 seconds. 6.0.4 and 6.0.5 load it at once. The allowed floor was 6.0.1. | Raise the floor to 6.0.5 (not 6.0.4, see F24). | Floor test and timed load test. |
 | F24 | P2 | COMPLETED (R9) | Silent wrong value in a dependency | `pyproject.toml:12`, `loader.py:51` | With PyYAML 6.0.4, which the floor allowed, `<<: [*a, *b]` takes the value from `b` instead of `a`: the wrong step id is recorded with exit 0. | Same floor. | Floor test and recorded step id test. |
@@ -102,6 +102,9 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F31 | P2 | COMPLETED (R15) | Resource limit | `loader.py` `_UniqueKeyLoader` | R13 limited merge keys only. Aliases without them still repeated content: a 55 KB file used 489 MB and a 7 KB file wrote 141 MB. | Reject aliases and merge keys (approved: merge support is removed). | `tests/test_yaml_aliases.py`. |
 | F32 | P2 | COMPLETED (R16) | Partial failure | `evidence.py` `write_artifacts` | The run file was published before the log was locked, so `SIGTERM` during a wait of up to 30 seconds left a successful run file with no line. A late `close()` error did the reverse. Nothing was synced. | Lock first, hold stop signals across both writes, sync both. | `tests/test_artifact_writes.py`. |
 | F33 | P2 | COMPLETED (R17) | Verification blind spot | `scripts/demo/leak_scan.py`, `run_demo_capture.py` | With most detection removed from the scan that gates publishing, every test passed. | Test each pattern and check, and the capture's own refusals. | `tests/test_leak_scan.py`, `tests/test_demo_capture.py`. |
+| F34 | P1 | COMPLETED (R18) | Audit record | `runner.py`, `evidence.py` | Workflows that differ in everything but their ids produced the same record, the evidence line had no time, and an edited run file could not be told from the original. | Record the SHA-256 of the input and of the run file, and the completion time. | `tests/test_run_record.py`. |
+| F35 | P1 | COMPLETED (R19) | Silent data corruption | `loader.py` `_normalize_steps`, `load_workflow` | YAML typing rewrote ids and names with exit 0: `on` became `true`, `NO` became `false`, `012` became `10`, and `null` was replaced by a default. | Require non-empty strings. | `tests/test_input_validation.py`. |
+| F36 | P3 | COMPLETED (R20) | Left by R16 | `evidence.py` `_stop_signals_held`, `README.md` | `SIGQUIT` was not held, the lifecycle diagram still showed publishing before locking, and the sync wording overstated macOS. | Hold `SIGQUIT`; correct the diagram and wording. | `tests/test_artifact_writes.py`; README read against the code. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -143,9 +146,15 @@ Run 6 (three findings from a second separate audit, of `793f435`):
 16. **R16:** Publish the run file and its line together (F32).
 17. **R17:** Test the leak scan and the capture gates (F33).
 
+Run 7 (from a third separate audit, of `bd7a647`):
+
+18. **R18:** Tie each record to its input and run file (F34).
+19. **R19:** Require ids and names to be non-empty strings (F35, which also closes F20).
+20. **R20:** Hold `SIGQUIT` and correct the diagram and sync wording (F36).
+
 ## 5. Deferred Backlog and Open Product Questions
 
-Backlog, in order: F12, F14, F22, F16, F17, F20.
+Backlog, in order: F12, F14, F22, F16, F17.
 
 Open decisions (not mutated, because intent cannot be verified from the repo):
 

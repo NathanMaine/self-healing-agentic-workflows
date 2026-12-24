@@ -134,6 +134,9 @@ DEFAULT_SIGNALS = (
     "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
     "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
     "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+    "signal.signal(signal.SIGQUIT, signal.SIG_DFL)\n"
+    "import resource\n"  # SIGQUIT would otherwise leave a core file behind
+    "resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))\n"
 )
 
 
@@ -252,7 +255,7 @@ def recorded(out_dir):
 
 
 @posix_only
-@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"])
 def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
     setup = (
         "import os, signal\n"
@@ -273,7 +276,7 @@ def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
 
 
 @posix_only
-@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"])
 def test_a_run_stopped_while_waiting_for_the_lock_records_nothing(tmp_path, name):
     import fcntl
 

@@ -1,10 +1,15 @@
+import hashlib
 import json
+import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.append(str(Path(__file__).resolve().parents[1] / "src"))
+import pytest
+
+SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
+sys.path.append(str(SRC_ROOT))
 
 from shaw import runner
 from shaw.cli import main
@@ -46,8 +51,8 @@ def test_record_and_evidence_describe_the_run_that_was_made(tmp_path):
     _, run, evidence = run_cli(tmp_path, "id: nightly\nname: Nightly sync\nsteps: [{id: a}]\n")
     after = datetime.now(timezone.utc)
 
-    assert set(run) == {"run_id", "workflow_id", "workflow_name", "started_at", "completed_at", "simulated",
-                        "events", "success", "notes"}
+    assert set(run) == {"run_id", "workflow_id", "workflow_name", "input_sha256", "started_at", "completed_at",
+                        "simulated", "events", "success", "notes"}
     assert str(uuid.UUID(run["run_id"])) == run["run_id"]
     assert (tmp_path / "out" / "runs" / f"{run['run_id']}.json").is_file()
     assert (run["workflow_id"], run["workflow_name"]) == ("nightly", "Nightly sync")
@@ -60,7 +65,55 @@ def test_record_and_evidence_describe_the_run_that_was_made(tmp_path):
         "success": True,
         "simulated": True,
         "notes": run["notes"],
+        "completed_at": run["completed_at"],
+        "input_sha256": run["input_sha256"],
+        "run_file_sha256": sha256((tmp_path / "out" / "runs" / f"{run['run_id']}.json").read_bytes()),
     }
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("suffix", "data"),
+    [
+        # Line endings and non-ASCII text are hashed as they are on disk, not as they are parsed.
+        (".yaml", "name: Zo\u00eb\r\nsteps:\r\n  - id: a\r\n".encode()),
+        (".yaml", b"steps: [{id: a}]\n# a comment changes the hash too\n"),
+        (".json", b'{"steps": [{"id": "a"}]}\r\n'),
+    ],
+)
+def test_the_record_names_the_exact_bytes_it_was_made_from(tmp_path, suffix, data):
+    workflow = tmp_path / f"workflow{suffix}"
+    workflow.write_bytes(data)
+
+    assert main(["run", "--workflow", str(workflow), "--out", str(tmp_path / "out")]) == 0
+
+    [run_file] = (tmp_path / "out" / "runs").glob("*.json")
+    [line] = (tmp_path / "out" / "evidence.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(run_file.read_bytes())["input_sha256"] == sha256(data)
+    assert json.loads(line)["input_sha256"] == sha256(data)
+    assert json.loads(line)["run_file_sha256"] == sha256(run_file.read_bytes())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs /dev/stdin")
+def test_the_workflow_is_read_once_so_the_hash_is_of_what_was_run(tmp_path):
+    # A pipe gives its bytes once. A second read for the hash would hash nothing.
+    data = b'{"steps": [{"id": "a"}]}'
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from shaw.cli import main\n"
+        "raise SystemExit(main(['run', '--workflow', '/dev/stdin', '--out', sys.argv[2]]))\n"
+    )
+    command = [sys.executable, "-B", "-c", script, str(SRC_ROOT), str(tmp_path / "out")]
+
+    result = subprocess.run(command, input=data, capture_output=True, timeout=30, check=False)
+
+    assert result.returncode == 0, result.stderr
+    [run_file] = (tmp_path / "out" / "runs").glob("*.json")
+    assert json.loads(run_file.read_bytes())["input_sha256"] == sha256(data)
 
 
 def test_a_workflow_without_id_or_name_gets_defaults(tmp_path):
