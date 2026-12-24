@@ -154,3 +154,66 @@ def test_a_recording_with_missing_files_does_not_replace_anything(media, monkeyp
         demo.main()
 
     assert contents(media) == before
+
+
+@pytest.mark.parametrize("missing", ["screenshots", "gifs", "videos"])
+def test_one_missing_kind_of_media_stops_publishing(media, missing):
+    staging = media.parent / "demo.partial"
+    for name in MEDIA:
+        (staging / name).parent.mkdir(parents=True, exist_ok=True)
+        if not name.startswith(missing):
+            (staging / name).write_bytes(b"new")
+    before = contents(media)
+
+    with pytest.raises(SystemExit, match="incomplete"):
+        demo.publish(staging)
+
+    assert contents(media) == before
+
+
+def test_local_paths_are_removed_from_what_is_shown(tmp_path):
+    workspace = demo.Workspace(tmp_path)
+
+    shown = workspace.scrub(f"{tmp_path}/out and {tmp_path.resolve()}/out and {demo.REPO}/src")
+
+    assert shown == "./out and ./out and ./src"
+
+
+class FakePage:
+    """Stands in for a browser page: what is on screen, and whether it overflows the frame."""
+
+    def __init__(self, on_screen, clipped=False):
+        self.on_screen, self.clipped = on_screen, clipped
+
+    def evaluate(self, script, argument=None):
+        if script == "document.body.innerText":
+            return self.on_screen
+        return self.clipped if "scrollHeight" in script else None
+
+    def wait_for_timeout(self, milliseconds):
+        pass
+
+
+@pytest.mark.parametrize(
+    ("page", "complaint"),
+    [
+        (FakePage("saved to /Us" + "ers/somebody/out"), "refusing to capture"),
+        (FakePage("all fine", clipped=True), "does not fit"),
+    ],
+    ids=["leak-on-screen", "clipped-output"],
+)
+def test_a_scene_that_must_not_be_recorded_stops_the_capture(page, complaint):
+    transcript = []
+
+    with pytest.raises(SystemExit, match=complaint):
+        demo.play(page, demo.Scene("s", "t", "c", []), "1 / 1", [], transcript)
+
+    assert transcript == []
+
+
+def test_a_clean_scene_joins_the_transcript():
+    transcript = []
+
+    demo.play(FakePage("all fine"), demo.Scene("s", "t", "c", []), "1 / 1", [], transcript)
+
+    assert transcript == ["all fine"]

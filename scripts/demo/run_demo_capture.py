@@ -203,7 +203,7 @@ def storyboard(ws: Workspace) -> list[Scene]:
         ws.shaw("duplicate-key.yaml", expect=2, must="duplicate key 'steps'", stages=[VALIDATE]),
         ws.shaw("broken.yaml", expect=2, must="not valid YAML", stages=[LOAD]),
         ws.shaw("latin1.yaml", expect=2, must="can't decode byte", stages=[LOAD]),
-        ws.shaw("alias-bomb.yaml", expect=2, must="'name' is longer than 1000 characters", stages=[VALIDATE],
+        ws.shaw("alias-bomb.yaml", expect=2, must="YAML aliases are not supported", stages=[LOAD],
                 note="# a few hundred bytes of YAML aliases that stand for a million items"),
     ]
     check((ws.runs(), ws.evidence()) == before, "rejected files write nothing")
