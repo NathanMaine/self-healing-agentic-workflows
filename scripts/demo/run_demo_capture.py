@@ -49,6 +49,12 @@ steps:
     "duplicate-key.yaml": "id: acme-dup\nsteps:\n  - {id: first, name: Would be lost}\nsteps:\n  - {id: second, name: Would win}\n",
     "broken.yaml": "id: acme-broken\nsteps: [\n",
     "extra-keys.yaml": "id: acme-extra\nsteps:\n  - {id: sync, name: Sync records, retries: 3}\n",
+    "alias-bomb.yaml": "\n".join(
+        ["a0: &a0 [x,x,x,x,x,x,x,x,x,x]"]
+        + [f"a{i}: &a{i} [{','.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 6)]
+        + ["name: *a5", "steps: [{id: sync}]", ""]
+    ),
+    "latin1.yaml": "id: acme-latin1\nname: Caf\u00e9 sync\nsteps: [{id: sync}]\n".encode("latin-1"),
 }
 
 
@@ -78,7 +84,8 @@ class Workspace:
         (root / "home").mkdir()
         (root / "tmp").mkdir()
         for name, text in WORKFLOWS.items():
-            (root / "workflows" / name).write_text(text, encoding="utf-8")
+            data = text if isinstance(text, bytes) else text.encode("utf-8")
+            (root / "workflows" / name).write_bytes(data)
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(root / "home"),
@@ -194,13 +201,16 @@ def storyboard(ws: Workspace) -> list[Scene]:
         ws.shaw("duplicate-id.yaml", expect=2, must="duplicate step id 'notify'", stages=[VALIDATE]),
         ws.shaw("duplicate-key.yaml", expect=2, must="duplicate key 'steps'", stages=[VALIDATE]),
         ws.shaw("broken.yaml", expect=2, must="not valid YAML", stages=[LOAD]),
+        ws.shaw("latin1.yaml", expect=2, must="can't decode byte", stages=[LOAD]),
+        ws.shaw("alias-bomb.yaml", expect=2, must="'name' is longer than 1000 characters", stages=[VALIDATE],
+                note="# a few hundred bytes of YAML aliases that stand for a million items"),
     ]
     check((ws.runs(), ws.evidence()) == before, "rejected files write nothing")
     scenes.append(Scene(
         "guardrails", "Validation guardrails",
-        "Ambiguous or unreadable input is rejected with exit 2 and writes nothing. Ignored keys are reported.",
+        "Ambiguous, oversized or unreadable input is rejected with exit 2 and writes nothing. Ignored keys are reported.",
         [*rejected,
-         ws.listing(note="# the three rejected files added nothing"),
+         ws.listing(note="# the five rejected files added nothing"),
          ws.shaw("extra-keys.yaml", must="ignoring unsupported keys: retries", stages=ALL_STAGES)],
     ))
 
