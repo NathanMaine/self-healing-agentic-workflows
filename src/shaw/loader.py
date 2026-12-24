@@ -110,7 +110,10 @@ def _check_text(value: Any, where: str) -> None:
     """An id or name is recorded as written, so it has to have been read as text."""
     if not isinstance(value, str):
         kind = next((name for types, name in _KINDS if isinstance(value, types)), "another type")
-        hint = "" if isinstance(value, (list, dict)) else " (put it in quotes to use it as text)"
+        if value is None:  # quoting a blank value would only make it empty
+            hint = " (give it a value or remove the key)"
+        else:
+            hint = "" if isinstance(value, (list, dict)) else " (put it in quotes to use it as text)"
         raise ValueError(f"{where} must be a string, not {kind}{hint}")
     if not value:
         raise ValueError(f"{where} must not be empty")

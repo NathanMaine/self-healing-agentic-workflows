@@ -28,7 +28,7 @@ A good run means all of the following:
 | Setup | `make test` and `make run` work from a clean clone; the quickstart installs the package before running it. |
 | Bad input | Malformed YAML and JSON produce a one-line error and exit `2` instead of a traceback. |
 | Input limits | The workflow `id` and `name` and each step `id` and `name` are capped at 1,000 characters of JSON. YAML aliases and merge keys are rejected, so a file cannot repeat its own content. |
-| Ids and names | Must be non-empty strings. A value YAML reads as something else, such as `on`, `NO` or `012`, is rejected with a hint to quote it, instead of being recorded as `true`, `false` or `10`. |
+| Ids and names | Must be non-empty strings. A value YAML reads as another type, such as `on`, `NO` or `012`, is rejected with a hint to quote it. Before, it was accepted, and ids and the workflow name were recorded as `true`, `false` or `10`. |
 | Traceable records | The run file and the evidence line carry the SHA-256 of the workflow file. The line also carries the completion time and the SHA-256 of the run file. |
 | Encoding | Workflow files are read as UTF-8 on every system, so names are no longer garbled under another locale. Files in other encodings are rejected. |
 | Dependency floor | Requires PyYAML 6.0.5 or newer. Older releases mishandle merge keys, which are now rejected outright. |
@@ -125,8 +125,8 @@ A run is successful only if the last attempt of every step succeeded.
 
 ## Visual walkthrough
 
-Every frame shows real command output produced from synthetic data. Run IDs and timestamps are replaced with fixed
-placeholders.
+Every frame shows real command output produced from synthetic data. Run IDs, run file hashes and timestamps are replaced
+with fixed placeholders.
 
 ### 1. Input
 
@@ -206,8 +206,8 @@ Installing the package also provides the `shaw` command.
 | `--out DIR` | Output directory. Default: `out`. |
 
 A workflow supports `id`, `name`, and `steps` (each with `id` and `name`). Any of these ids and names that is
-written must be a non-empty string; one that is left out gets a default. Quote values that YAML would read as something
-else, such as `"on"`, `"NO"`, `"012"` or `"2026-01-01"`. Each may be at most 1,000 characters written as JSON with
+written must be a non-empty string. A workflow `id` or `name` or a step `id` that is left out gets a default. Quote values
+that YAML would read as another type, such as `"on"`, `"NO"`, `"012"` or `"2026-01-01"`. Each may be at most 1,000 characters written as JSON with
 non-ASCII characters unescaped, quotes included. Step ids must be unique, and a key may not appear twice in the same
 object. Other keys are ignored with a warning. The file is read as UTF-8. YAML aliases (`*name`) and merge keys (`<<`)
 are rejected: write the content out where it is used. At most 20 warnings about ignored keys are printed, each naming
@@ -252,7 +252,7 @@ differ between runs.
   device. A forced kill (`SIGKILL`) or a power failure between the two can still leave a run file with no evidence line,
   and nothing reports it. Windows holds no signals.
 - `fsync` is not a guarantee against power loss everywhere: on macOS it does not force the drive's own cache to disk.
-  Parent folders newly created for `--out` are not flushed.
+  When `--out` or one of its parents is newly created, the folder that holds the new one is not flushed.
 - CI runs the tests on Linux with Python 3.11 only.
 
 The [audit record](AUDIT_AND_PLAN.md) lists the open product decisions and the remaining backlog.

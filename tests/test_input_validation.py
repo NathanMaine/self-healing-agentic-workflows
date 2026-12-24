@@ -135,9 +135,26 @@ def test_json_ids_must_be_text_too(tmp_path, capsys, value):
     assert_one_error(tmp_path, capsys, content, "step 1 'id' must be a string", ".json")
 
 
-@pytest.mark.parametrize("value", ["on", "7", "2026-01-01", "null"])
+@pytest.mark.parametrize("value", ["on", "7", "2026-01-01"])
 def test_the_error_says_to_quote_a_value_yaml_retyped(tmp_path, capsys, value):
     assert_one_error(tmp_path, capsys, f"steps: [{{id: {value}}}]\n", "(put it in quotes to use it as text)")
+
+
+# Quoting a blank value would only trade one error for another, so the advice is different.
+@pytest.mark.parametrize("value", ["", "null", "~"])
+def test_the_error_for_a_blank_value_says_to_fill_it_in_or_remove_it(tmp_path, capsys, value):
+    content = f"steps:\n  - id: a\n    name: {value}\n"
+
+    assert_one_error(tmp_path, capsys, content, "not null (give it a value or remove the key)")
+
+
+def test_spaces_in_an_id_or_name_are_kept(tmp_path):
+    code, out_dir = run_cli(tmp_path, 'id: " w "\nname: " W "\nsteps: [{id: " a "}]\n')
+
+    assert code == 0
+    [run_file] = (out_dir / "runs").glob("*.json")
+    record = json.loads(run_file.read_text(encoding="utf-8"))
+    assert (record["workflow_id"], record["workflow_name"], record["events"][0]["step_id"]) == (" w ", " W ", " a ")
 
 
 def test_quoted_values_are_recorded_as_written(tmp_path):

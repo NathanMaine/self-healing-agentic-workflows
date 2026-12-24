@@ -54,6 +54,13 @@ def test_ids_and_names_are_limited_to_1000_json_characters(tmp_path, capsys, tem
     assert_rejected(code, out_dir, capsys.readouterr().err, f"{where} is longer than 1000 characters")
 
 
+def test_the_limit_counts_a_non_ascii_character_once(tmp_path):
+    # Written to the run file this is 11,978 characters. The limit is on the text before that escaping.
+    code, _ = run_cli(tmp_path, f'{{"steps": [{{"id": "{chr(0x1F600) * 998}"}}]}}', ".json")
+
+    assert code == 0
+
+
 # 501 levels is past the old size limit. At 990 Python 3.12 used to end in a traceback, exit 1 and no record.
 @pytest.mark.parametrize("depth", [1, 501, 990])
 def test_nested_ids_are_rejected_without_a_traceback(tmp_path, capsys, depth):

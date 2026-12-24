@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`. Run 7 baseline: `bd7a647` on `main`.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -161,7 +161,7 @@ Open decisions (not mutated, because intent cannot be verified from the repo):
 - **OD1: What does a step execute?** Shell command, Python callable, or agent/tool call. This blocks real failure detection, validators, retries, and escalation, and it sets the security model (command and path safety, timeouts, cleanup).
 - **OD2: Retry, fallback, and escalation schema.** Per-step or per-workflow; backoff and timeout defaults; what "escalate" emits and who receives it.
 - **OD3: Should unknown step keys become errors?** R4 warns only, to avoid breaking existing workflow files.
-- **OD4: Is 1,000 characters the right limit for an id or name?** R7 chose it; nothing in the repo states a limit. It is `MAX_JSON_LENGTH` in `loader.py`. Raising it above about 2,000 would also need a separate nesting limit to keep F21 fixed.
+- **OD4: Is 1,000 characters the right limit for an id or name?** R7 chose it; nothing in the repo states a limit. It is `MAX_JSON_LENGTH` in `loader.py`. Since R19 only strings are accepted, so raising it no longer risks the F21 crash.
 - **OD5: Should the loader do its own YAML merge?** Closed by R15: merge keys are rejected.
 
 ## 6. Independent Review Follow-up
@@ -178,7 +178,7 @@ A separate review agent audited the first version of the diff. It was not ready,
 
 - Duplicate step ids, including a collision with an auto-generated `step-N`, are now rejected.
 - `NaN` and infinite ids or names are now rejected.
-- `id: null` or `name: null` now means "use the default" instead of writing `null`.
+- `id: null` or `name: null` now means "use the default" instead of writing `null`. (Superseded by R19: both are now rejected.)
 - New additive fields: `simulated` (run record and evidence) and `detail` (each event).
 
 ## 7. Final Health vs Baseline
@@ -363,3 +363,26 @@ A separate review of the first version of R15 to R17 found these, fixed before m
 - The leak scan reports a diff line that adds a pytest decorator as an email address, so a recording made with such a change uncommitted is refused.
 - Open from the same audit: the record cannot be tied to the input that produced it (F22 is part of this), and no step is executed (OD1).
 - Open from the earlier audit: the 1,000-character cap is measured before escaping, and empty or non-string ids are accepted (OD4, F20).
+
+## 13. Run 7: Third Audit Follow-up
+
+A separate review of the first version of R18 to R20 found no crash, hash or signal defect. It found wrong or stale wording, a hint that told the reader to quote a blank value, and two promises no test held (the limit counts non-ASCII characters once, and spaces are kept). All were fixed.
+
+The new `SIGQUIT` tests first ran the default action, which made macOS file a crash report and show a dialog. The test child now exits from a handler.
+
+### Behavior changes to accept or reject
+
+- An id or name that is not a non-empty string is now rejected. This includes numbers, `yes`/`no`/`on`/`off`, dates, lists and objects, such as `id: 7`.
+- A blank or `null` id or name is rejected instead of replaced by a default. Leave the key out to get the default.
+- The run record gains `input_sha256`. The evidence line gains `completed_at`, `input_sha256` and `run_file_sha256`.
+- `SIGQUIT` waits for both files, like the other stop signals.
+
+### Residual risk
+
+- Nothing compares the recorded hashes, and they are not a signature.
+- Step names are checked but not recorded (F22), and no step is executed (OD1).
+- The 1,000-character limit is measured before non-ASCII characters are escaped.
+- The number of steps and the file size are not limited. A file of very small steps is written at about 40 times its size.
+- A forced kill or power failure between the two writes can still leave a run file with no line, and nothing detects it.
+- Other findings of the same audit are not addressed: lost evidence lines in unusual conditions, the `!!value` duplicate-key bypass, gaps in the tests and the leak scan, and thin CI.
+
