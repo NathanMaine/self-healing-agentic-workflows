@@ -116,3 +116,13 @@ def test_workflow_is_read_as_utf8_whatever_the_locale(tmp_path, suffix):
     record = json.loads(run_file.read_text(encoding="utf-8"))
     assert record["workflow_name"] == "Zo\u00eb caf\u00e9"
     assert record["events"][0]["step_id"] == "d\u00e9ploiement"
+
+
+def test_measuring_stops_at_the_limit(tmp_path, capsys):
+    # A date cannot be stored as JSON. It comes after the limit, so it must never be reached.
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text(f"name: [{'x' * 2000}, 2026-01-01]\nsteps: [{{id: a}}]\n", encoding="utf-8")
+
+    assert main(["run", "--workflow", str(workflow), "--out", str(tmp_path / "out")]) == 2
+
+    assert "'name' is longer than 1000 characters" in capsys.readouterr().err
