@@ -219,9 +219,9 @@ python scripts/demo/run_demo_capture.py
 ```
 
 This rewrites `docs/demo/` and then scans the docs, scripts, diff, and media for local identifiers and secrets,
-failing if it finds any. If the capture or the scan fails, `docs/demo/` is put back as it was. The scan reads pixels
-too when `tesseract` is installed. To scan without recapturing, run `python scripts/demo/leak_scan.py`. Content is
-repeatable; file bytes differ between runs.
+failing if it finds any. The recording is made and scanned in `docs/demo.partial/`, and replaces the files in
+`docs/demo/` only if the scan passes. The scan reads pixels too when `tesseract` is installed. To scan without
+recapturing, run `python scripts/demo/leak_scan.py`. Content is repeatable; file bytes differ between runs.
 
 ## Limitations
 
