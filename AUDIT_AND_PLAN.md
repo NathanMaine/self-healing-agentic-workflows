@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -52,9 +52,20 @@ Python 3.12.8, scratch venv outside the repo (pytest 9.2.0, PyYAML 6.0.5, ruff 0
 | Lint, demo scripts | `ruff check --isolated --no-cache scripts` | clean |
 | Types | `mypy --config-file=/dev/null --cache-dir=/dev/null src` | 2 errors in 1 file; 3 in 2 files with `types-PyYAML` installed, which matches runs 1 and 2 |
 
+### Run 4 baseline (`ae419e0`)
+
+Same tool versions as run 3, PyYAML 6.0.5 unless stated.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Tests | `pytest -q -p no:cacheprovider` | 67 passed, 0 failed |
+| Lint | `ruff check --isolated --no-cache src tests` | 13 errors |
+| Lint, demo scripts | `ruff check --isolated --no-cache scripts` | clean |
+| Types | `mypy --config-file=/dev/null --cache-dir=/dev/null src` (without `types-PyYAML`) | 2 errors in 1 file |
+
 ## 3. Prioritized Findings
 
-Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, and to `22f40db` for F22 and F23.
+Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` for F10, F15, F18 and F19, to `22f40db` for F22 and F23, and to `ae419e0` for F24-F26.
 
 | ID | Severity | Status | Category | Location | Gap / Failure Mode | Proposed Fix | Verification Method |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -80,7 +91,10 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F21 | P2 | COMPLETED (R7) | Crash on deep nesting | `evidence.py` `write_artifacts`, `cli.py` `main` | A step id nested about 1000 deep passes the loader, then `json.dumps(indent=2)` raises `RecursionError`: traceback, exit 1, nothing recorded. Reproduced on Python 3.12. | Limit id and name depth in the loader (pairs with F19). | CLI test. |
 | F20 | P3 | DEFERRED | Edge case | `loader.py` `_UniqueKeyLoader` | Keys are compared as written, so `{yes: a, true: b}` or `{1: a, 0x1: b}` still keep one, and `{1: a, '1': b}` writes duplicate JSON keys. Only matters for a mapping used as an id or name. | Compare constructed keys. | CLI test. |
 | F22 | P3 | DEFERRED | Parsed but unused | `loader.py:108`, `runner.py:23-33` | A step `name` is accepted without warning and never written; the run record identifies steps by id only, although the demo input gives every step a name. | Add `name` to each event (additive schema change). | Event content test. |
-| F23 | P2 | DEFERRED | Resource limit in a dependency | `pyproject.toml:12`, `loader.py:45` | With PyYAML 6.0.3, nested merge keys expand exponentially: a 544-byte file was still loading after 40 seconds. PyYAML 6.0.5 handles it. The allowed floor is 6.0.1. | Raise the floor after confirming the first fixed release. | Timed CLI test. |
+| F23 | P2 | COMPLETED (R9) | Resource limit in a dependency | `pyproject.toml:12`, `loader.py:45` | With PyYAML 6.0.3 or older, nested merge keys expand exponentially: an 835-byte file was still loading after 15 seconds. 6.0.4 and 6.0.5 load it at once. The allowed floor was 6.0.1. | Raise the floor to 6.0.5 (not 6.0.4, see F24). | Floor test and timed load test. |
+| F24 | P2 | COMPLETED (R9) | Silent wrong value in a dependency | `pyproject.toml:12`, `loader.py:51` | With PyYAML 6.0.4, which the floor allowed, `<<: [*a, *b]` takes the value from `b` instead of `a`: the wrong step id is recorded with exit 0. | Same floor. | Floor test and recorded step id test. |
+| F25 | P3 | OPEN DECISION (OD5) | Silent wrong value in a dependency | `loader.py:51` | With PyYAML 6.0.5, the latest release, `<<: [*a, *b]` still takes the value from `b` when `b` overrides a value that both take from the same mapping (`b` merges `a`, or both merge a common base). 6.0.3 took `a`, as the YAML merge rule says. | Needs an upstream fix, or the loader doing its own merge. | Not mutated in this run. |
+| F26 | P3 | DEFERRED | Demo tooling | `scripts/demo/run_demo_capture.py:322-334` | The capture deletes the committed media before recording starts, so a later failure (such as a missing browser) leaves them deleted and the README images broken until restored from git. Found by reading, not run. | Capture to a temporary folder and swap on success. | Run with the browser unavailable. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -101,9 +115,13 @@ Run 3 (no P0 or P1 finding was left to fix apart from the open decision OD1, so 
 7. **R7:** Limit each id and name to 1,000 characters of JSON, checked piece by piece (F19, F21). COMPLETED: `tests/test_input_limits.py` (5 red, then green; a sixth test guards duplicate detection).
 8. **R8:** Read the workflow file as UTF-8 (F15). COMPLETED: `tests/test_input_limits.py` (2 red, then green).
 
+Run 4 (no P0 or P1 finding was found apart from the open decision OD1; one change closes two P2 items):
+
+9. **R9:** Require PyYAML 6.0.5 or newer (F23, F24). COMPLETED: see section 10.
+
 ## 5. Deferred Backlog and Open Product Questions
 
-Backlog, in order: F12, F23, F14, F22, F16, F17, F20.
+Backlog, in order: F12, F14, F22, F16, F17, F20, F26.
 
 Open decisions (not mutated, because intent cannot be verified from the repo):
 
@@ -111,6 +129,7 @@ Open decisions (not mutated, because intent cannot be verified from the repo):
 - **OD2: Retry, fallback, and escalation schema.** Per-step or per-workflow; backoff and timeout defaults; what "escalate" emits and who receives it.
 - **OD3: Should unknown step keys become errors?** R4 warns only, to avoid breaking existing workflow files.
 - **OD4: Is 1,000 characters the right limit for an id or name?** R7 chose it; nothing in the repo states a limit. It is `MAX_JSON_LENGTH` in `loader.py`. Raising it above about 2,000 would also need a separate nesting limit to keep F21 fixed.
+- **OD5: Should the loader do its own YAML merge?** It would close F25 and stop merge results depending on the installed PyYAML release, at the cost of replacing a PyYAML internal. Run 4 did not, because the case needs two mappings in one merge list that are built on the same mapping.
 
 ## 6. Independent Review Follow-up
 
@@ -207,3 +226,39 @@ A separate review agent found one regression in the first version of R7: two ids
 - F23 applies to installs that already have PyYAML 6.0.3.
 - A JSON file that starts with a byte order mark is rejected, as before.
 - The media under `docs/demo/` was regenerated after these fixes and shows the current behavior.
+
+## 10. Run 4: Dependency Floor and Final Health
+
+The floor moved from 6.0.1 to 6.0.5 in both places in `pyproject.toml`. `tests/test_yaml_merge.py` holds the three tests. The loader did not change.
+
+Red on `ae419e0`, by installed PyYAML:
+
+| Test | 6.0.3 | 6.0.4 | 6.0.5 |
+| --- | --- | --- | --- |
+| Required floor excludes the affected releases | fail | fail | fail |
+| Earlier mapping in a merge list wins | pass | fail | pass |
+| Nested merge keys load quickly | fail (10 second timeout) | pass | pass |
+
+The last two tests check the installed release, so on a current install only the floor test fails without the fix. No separate review agent was run for this change.
+
+### Behavior changes to accept or reject
+
+- Installing now requires PyYAML 6.0.5, released 2026-12-15, eight days before this run. A fresh install already resolved to it. An older install is upgraded.
+- An environment moving up from 6.0.3 changes its result in the F25 case: 6.0.3 took the value from `a`, 6.0.5 takes it from `b`.
+
+### Health
+
+| Check | Run 4 baseline | Final |
+| --- | --- | --- |
+| Tests, Python 3.12 (macOS) | 67 passed | 70 passed |
+| Tests, Python 3.10, 3.11, 3.13 (macOS) | not run | 70 passed on each |
+| Tests, Python 3.11 (Linux container) | not run | 70 passed |
+| `make test`, `make run`, `shaw` entry point on a clean copy (macOS) | not run | pass |
+| ruff (isolated defaults, `src` and `tests`) | 13 errors | 13 errors |
+| mypy without `types-PyYAML` | 2 errors | 2 errors |
+
+### Residual risk
+
+- F25 remains, and merge results still depend on the installed PyYAML release.
+- Running from source with an older PyYAML, without installing the package, is not guarded at run time.
+- The verification screenshot, hero GIF and video under `docs/demo/` were regenerated to show the current test count. The other media did not change.
