@@ -33,7 +33,7 @@ A good run means all of the following:
 | Silent data loss | Duplicate step ids and repeated keys (such as two `steps:` blocks) are rejected. |
 | Ignored settings | Unsupported keys, such as `retries`, produce a warning. |
 | Truthful records | `success` is computed from the last attempt of every step; events carry a `detail` field; records are marked `simulated`. |
-| Safe writes | The evidence log is locked before anything is published. The run file is written to a temporary name, flushed to disk and renamed, then its line is appended and flushed. A half-written earlier line is kept apart from the next record, and a failed write is reported. A closed or full terminal or pipe no longer changes the exit code. |
+| Safe writes | The evidence log is locked before anything is published. The run file is written to a temporary name, synced to disk and renamed, then its line is appended and synced, where the filesystem supports syncing. A half-written earlier line is kept apart from the next record, and a failed write is reported. A closed or full terminal or pipe no longer changes the exit code. |
 
 ![Rejected input and a warning, recorded from the CLI](docs/demo/gifs/02-validation-guardrails.gif)
 
@@ -232,8 +232,9 @@ differ between runs.
 - Treat workflow files as trusted input. The number of steps and the file size are not limited, and the run file is
   indented, so an id nested hundreds of levels deep is written at hundreds of times its input size.
 - File locking and rollback of a failed append apply on POSIX systems. Windows has neither and has not been tested.
-- `SIGINT`, `SIGTERM` and `SIGHUP` wait until both files are written. A forced kill (`SIGKILL`) or a power failure
-  between the two can still leave a run file with no evidence line, and nothing reports it. Windows holds no signals.
+- `SIGINT`, `SIGTERM` and `SIGHUP` wait until both files are written, except when the log is a pipe or device. A forced
+  kill (`SIGKILL`) or a power failure between the two can still leave a run file with no evidence line, and nothing
+  reports it. Windows holds no signals.
 - CI runs the tests on Linux with Python 3.11 only.
 
 The [audit record](AUDIT_AND_PLAN.md) lists the open product decisions and the remaining backlog.

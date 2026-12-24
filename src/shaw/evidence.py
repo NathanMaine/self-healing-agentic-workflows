@@ -9,7 +9,7 @@ import signal
 import stat
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 if sys.platform != "win32":
@@ -17,7 +17,7 @@ if sys.platform != "win32":
 
 LOCK_TIMEOUT_SECONDS = 30.0
 _LOCKING_UNSUPPORTED = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENOSYS}
-_FOLDER_SYNC_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}
+_SYNC_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 def _lock(fd: int, path: Path) -> bool:
@@ -55,17 +55,25 @@ def _write_all(f: io.FileIO, data: bytes) -> None:
         view = view[f.write(view):]
 
 
-def _sync(path: Path) -> None:
-    """Flush a file, or a folder's list of names, to disk."""
-    folder = path.is_dir()
-    if folder and sys.platform == "win32":  # a folder cannot be opened there
-        return
-    fd = os.open(path, os.O_RDONLY if folder else os.O_RDWR)
+def _sync(fd: int) -> None:
+    """Force what was written to disk. A filesystem that cannot is left to do it in its own time."""
     try:
         os.fsync(fd)
     except OSError as exc:
-        if not (folder and exc.errno in _FOLDER_SYNC_UNSUPPORTED):
+        if exc.errno not in _SYNC_UNSUPPORTED:
             raise
+
+
+def _sync_folder(path: Path) -> None:
+    """Force the names in a folder to disk, where the folder can be opened to do it."""
+    if sys.platform == "win32":
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except PermissionError:  # it can be written to but not listed
+        return
+    try:
+        _sync(fd)
     finally:
         os.close(fd)
 
@@ -81,7 +89,7 @@ def _append_line(f: io.FileIO, path: Path, data: bytes, locked: bool) -> None:
         data = b"\n" + data
     try:
         _write_all(f, data)
-        os.fsync(f.fileno())
+        _sync(f.fileno())
     except BaseException:
         if locked:  # without the lock, truncating could remove another run's record
             f.truncate(size)
@@ -103,7 +111,10 @@ def _stop_signals_held():
 
 
 def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
-    """Write the run file and its evidence line, or raise and leave neither."""
+    """Write the run file and its evidence line, or raise and leave no run file.
+
+    The line goes too, except where the log cannot be locked: cutting it back could remove another run's line.
+    """
     runs_dir = out_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -123,13 +134,18 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
     try:
         with evidence_path.open("ab", buffering=0) as log:
             # Any wait for another run happens here, before anything is published.
-            locked = stat.S_ISREG(os.fstat(log.fileno()).st_mode) and _lock(log.fileno(), evidence_path)
-            with _stop_signals_held():
+            regular = stat.S_ISREG(os.fstat(log.fileno()).st_mode)
+            locked = regular and _lock(log.fileno(), evidence_path)
+            # A pipe can block for as long as its reader likes, so there a request to stop must get through.
+            with _stop_signals_held() if regular else nullcontext():
                 try:
-                    partial_path.write_text(record, encoding="utf-8")
-                    _sync(partial_path)
+                    with partial_path.open("w", encoding="utf-8") as f:
+                        f.write(record)
+                        f.flush()
+                        _sync(f.fileno())
                     partial_path.replace(run_path)
-                    _sync(runs_dir)
+                    _sync_folder(runs_dir)
+                    _sync_folder(out_dir)  # holds the names of the log and of runs/
                     _append_line(log, evidence_path, data, locked)
                     committed = True
                 except BaseException:  # always re-raised

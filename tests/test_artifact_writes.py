@@ -128,6 +128,14 @@ def test_writer_waits_for_another_runs_half_written_line(tmp_path):
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX files and limits")
 
+# A child inherits ignored signals, for example under nohup or as a background job.
+DEFAULT_SIGNALS = (
+    "import signal\n"
+    "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+    "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+)
+
 
 def run_cli_in_subprocess(tmp_path, setup):
     workflow = tmp_path / "workflow.yaml"
@@ -223,8 +231,8 @@ def test_the_new_name_is_flushed_before_the_evidence_line_is(tmp_path, monkeypat
     flushed = []
 
     def observe(fd):
-        for name in ("runs", "evidence.jsonl"):
-            path = tmp_path / "out" / name
+        out = tmp_path / "out"
+        for name, path in (("runs", out / "runs"), ("out", out), ("evidence.jsonl", out / "evidence.jsonl")):
             if os.path.samestat(os.fstat(fd), os.stat(path)):
                 flushed.append(name)
         real_fsync(fd)
@@ -232,7 +240,7 @@ def test_the_new_name_is_flushed_before_the_evidence_line_is(tmp_path, monkeypat
     monkeypatch.setattr(evidence_module.os, "fsync", observe)
 
     assert run_cli(tmp_path) == 0
-    assert flushed == ["runs", "evidence.jsonl"]
+    assert flushed == ["runs", "out", "evidence.jsonl"]
 
 
 def recorded(out_dir):
@@ -248,6 +256,7 @@ def recorded(out_dir):
 def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
     setup = (
         "import os, signal\n"
+        f"{DEFAULT_SIGNALS}"
         "append = evidence._append_line\n"
         "def stop_then_append(*args):\n"
         f"    os.kill(os.getpid(), signal.{name})\n"
@@ -274,6 +283,7 @@ def test_a_run_stopped_while_waiting_for_the_lock_records_nothing(tmp_path, name
         "import sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from shaw import cli, evidence\n"
+        f"{DEFAULT_SIGNALS}"
         "lock = evidence._lock\n"
         "def announce_then_lock(*args):\n"
         "    print('locking', flush=True)\n"
@@ -341,4 +351,74 @@ def test_filesystem_without_locking_still_records(tmp_path, monkeypatch, caplog)
 
     assert run_cli(tmp_path) == 0
     assert "file locking is unavailable" in caplog.text
+    assert len((tmp_path / "out" / "evidence.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+@posix_only
+def test_a_stalled_pipe_can_still_be_stopped(tmp_path):
+    (tmp_path / "out").mkdir()
+    pipe = tmp_path / "out" / "evidence.jsonl"
+    os.mkfifo(pipe)
+    # A reader that never reads, and a pipe already full, so the run blocks on its line.
+    reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+    writer = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        for size in (65536, 1):
+            with pytest.raises(BlockingIOError):
+                while True:
+                    os.write(writer, b"x" * size)
+        workflow = tmp_path / "workflow.yaml"
+        workflow.write_text("steps: [{id: a}]\n", encoding="utf-8")
+        script = (
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            f"{DEFAULT_SIGNALS}"
+            "from shaw import cli\n"
+            "raise SystemExit(cli.main(['run', '--workflow', sys.argv[2], '--out', sys.argv[3]]))\n"
+        )
+        command = [sys.executable, "-B", "-c", script, str(SRC_ROOT), str(workflow), str(tmp_path / "out")]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as run:
+            try:
+                deadline = time.monotonic() + 20
+                while not list((tmp_path / "out").glob("runs/*.json")) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                time.sleep(0.2)
+                run.send_signal(signal.SIGTERM)
+                assert run.wait(timeout=10) == -signal.SIGTERM
+            finally:
+                run.kill()
+    finally:
+        os.close(writer)
+        os.close(reader)
+
+
+@posix_only
+def test_a_runs_folder_that_cannot_be_listed_still_records(tmp_path):
+    runs = tmp_path / "out" / "runs"
+    runs.mkdir(parents=True)
+    runs.chmod(0o300)
+    try:
+        assert run_cli(tmp_path) == 0
+    finally:
+        runs.chmod(0o700)
+
+
+@posix_only
+def test_a_umask_that_makes_new_files_read_only_still_records(tmp_path):
+    (tmp_path / "out" / "runs").mkdir(parents=True)
+    (tmp_path / "out" / "evidence.jsonl").touch()
+
+    result = run_cli_in_subprocess(tmp_path, "import os; os.umask(0o222)")
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_filesystem_that_cannot_sync_still_records(tmp_path, monkeypatch):
+    def unsupported(fd):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(evidence_module.os, "fsync", unsupported)
+
+    assert run_cli(tmp_path) == 0
+    assert len(list((tmp_path / "out" / "runs").glob("*.json"))) == 1
     assert len((tmp_path / "out" / "evidence.jsonl").read_text(encoding="utf-8").splitlines()) == 1
