@@ -102,7 +102,7 @@ def test_half_a_character_is_rejected(tmp_path, template, where, suffix):
 ])
 def test_value_tag_cannot_repeat_a_key(tmp_path, content):
     # Otherwise a reader sees one command and another one runs.
-    with pytest.raises(ValueError, match="duplicate key '.+' at line [12]|duplicate key '.+' at line 3"):
+    with pytest.raises(ValueError, match="duplicate key '.+' at line [123]|an object cannot stand for a single value"):
         load(tmp_path, content)
 
 
@@ -142,3 +142,49 @@ def test_an_endless_input_is_rejected(tmp_path):
 
     assert done.returncode == 2
     assert "larger than 1 MiB" in done.stderr
+
+
+@pytest.mark.parametrize("character", ["\x85", "\u2028", "\u2029"])
+def test_a_line_break_that_editors_do_not_show_is_rejected(tmp_path, character):
+    # YAML ends the comment there, so a command that looks commented out would run.
+    content = f"steps:\n  - id: a\n    # disabled for now{character}    run: [rm, data]\n"
+
+    with pytest.raises(ValueError, match="line 3 contains the invisible line break"):
+        load(tmp_path, content)
+
+
+def test_an_escaped_line_break_character_is_text(tmp_path):
+    assert load(tmp_path, 'steps: [{run: [echo, "a\\u2028b"]}]\n')["steps"][0]["run"] == ["echo", "a\u2028b"]
+
+
+@pytest.mark.parametrize("field", ["timeout_s", "max_attempts", "retry_delay_s"])
+@pytest.mark.parametrize("written", ["010", "0x5", "0b11", "1_0", "1:30", "!!int 010"])
+def test_a_number_in_another_notation_is_rejected(tmp_path, field, written):
+    # YAML 1.1 reads 010 as 8 and 1:30 as 90.
+    with pytest.raises(ValueError, match=f"'{field}' must be written in plain decimal digits"):
+        load(tmp_path, f"steps: [{{run: [echo], {field}: {written}}}]\n")
+
+
+@pytest.mark.parametrize("step", [
+    "{run: [echo, !!str {=: first, =: second}]}",
+    "{run: [echo, !!str {seen: x, =: runs}]}",
+    "{run: [echo], timeout_s: !!int {=: 5}}",
+])
+def test_text_written_as_an_object_is_rejected(tmp_path, step):
+    with pytest.raises(ValueError, match="an object cannot stand for a single value"):
+        load(tmp_path, f"steps: [{step}]\n")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+@pytest.mark.parametrize("sent", [b"", b"steps: [{run: [echo, one]}]\n"])
+def test_input_that_may_still_be_arriving_is_refused(tmp_path, monkeypatch, sent):
+    # A non-blocking stdin gives what has arrived so far, which can be a valid file with steps missing.
+    read_end, write_end = os.pipe()
+    os.set_blocking(read_end, False)
+    os.write(write_end, sent)
+    monkeypatch.setattr(Path, "open", lambda self, mode: os.fdopen(read_end, mode))
+    try:
+        with pytest.raises(OSError, match="non-blocking"):
+            load_workflow(tmp_path / "workflow.yaml")
+    finally:
+        os.close(write_end)

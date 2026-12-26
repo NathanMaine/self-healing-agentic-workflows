@@ -149,8 +149,58 @@ def test_an_entry_that_is_not_json_is_refused_whole(tmp_path, journal):
     with pytest.raises(TypeError):
         journal.append({"event": b"bytes"})
 
-    journal.append({"event": "one"})
-    assert [entry["event"] for entry in entries(tmp_path / "out")] == ["one"]
+    with pytest.raises(OSError, match="earlier entry"):  # or the journal could end as if nothing were missing
+        journal.append({"event": "run_finished"})
+    assert entries(tmp_path / "out") == []
+
+
+@pytest.mark.parametrize("change", ["deleted", "replaced", "emptied", "added to"])
+def test_a_journal_changed_by_something_else_takes_no_more_entries(tmp_path, journal, change):
+    journal.append({"event": "attempt_started"})
+    if change in ("deleted", "replaced"):
+        journal.path.unlink()
+    if change != "deleted":
+        with journal.path.open("w" if change != "added to" else "a", encoding="utf-8") as f:
+            f.write("" if change == "emptied" else "other\n")
+    left = journal.path.read_bytes() if journal.path.exists() else None
+
+    for event in ("attempt_finished", "run_finished"):
+        with pytest.raises(OSError):
+            journal.append({"event": event})
+
+    assert (journal.path.read_bytes() if journal.path.exists() else None) == left
+
+
+def test_a_journal_deleted_while_an_entry_is_flushed_is_noticed(journal, monkeypatch):
+    monkeypatch.setattr(evidence.os, "fsync", lambda fd: journal.path.unlink())
+
+    with pytest.raises(OSError):
+        journal.append({"event": "attempt_started"})
+
+
+def test_a_stop_request_is_not_replaced_by_a_failed_clean_up(journal, monkeypatch):
+    class Stuck:
+        closed = False
+
+        def __init__(self, file):
+            self.file = file
+
+        def fileno(self):
+            return self.file.fileno()
+
+        def write(self, data):
+            raise KeyboardInterrupt
+
+        def truncate(self, size):
+            raise OSError(5, "Input/output error")
+
+        def close(self):
+            self.file.close()
+
+    journal._file = Stuck(journal._file)
+
+    with pytest.raises(KeyboardInterrupt):
+        journal.append({"event": "one"})
 
 
 def test_append_after_close_fails(journal):

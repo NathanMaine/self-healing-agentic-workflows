@@ -5,6 +5,8 @@ import datetime
 import hashlib
 import io
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any, Dict
 
@@ -58,6 +60,8 @@ if yaml is not None:
             return event
 
         def construct_scalar(self, node):
+            if isinstance(node, yaml.MappingNode):  # YAML would use the value of its "=" key and drop the rest
+                raise _Rejected(f"an object cannot stand for a single value (line {node.start_mark.line + 1})")
             value = super().construct_scalar(node)
             if isinstance(value, str) and _has_surrogate(value):
                 # JSON escapes such as "\ud83d\ude00" are one character. The YAML parser leaves them as two halves.
@@ -76,6 +80,12 @@ if yaml is not None:
                         shown = key_node.value if isinstance(key_node, yaml.ScalarNode) else key
                         raise _Rejected(f"duplicate key '{shown}' at line {key_node.start_mark.line + 1}")
                     seen.add(key)
+            for key_node, value_node in node.value:
+                # YAML reads 010 as 8 and 1:30 as 90.
+                if (key_node.value in STEP_NUMBERS and value_node.tag == "tag:yaml.org,2002:int"
+                        and not re.fullmatch("[-+]?(0|[1-9][0-9]*)", value_node.value)):
+                    raise _Rejected(f"'{key_node.value}' must be written in plain decimal digits "
+                                    f"(line {value_node.start_mark.line + 1})")
             return mapping
 
         def flatten_mapping(self, node):
@@ -88,6 +98,8 @@ if yaml is not None:
 def _read_structured_file(path: Path) -> tuple[Any, str]:
     """Parse the file. Also return the SHA-256 of the bytes that were parsed."""
     with path.open("rb") as f:
+        if hasattr(os, "get_blocking") and not os.get_blocking(f.fileno()):
+            raise OSError("the input is non-blocking, so part of it could be taken for the whole")
         raw = f.read(MAX_FILE_BYTES + 1)  # read once, so that the hash and the parse cannot see different files
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError(f"the file is larger than {MAX_FILE_BYTES // 1024 ** 2} MiB")
@@ -97,6 +109,10 @@ def _read_structured_file(path: Path) -> tuple[Any, str]:
 
 def _parse(text: str, path: Path) -> Any:
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
+        hidden = re.search("[\x85\u2028\u2029]", text)
+        if hidden:  # it would end a comment, so a command that looks commented out would run
+            raise ValueError(f"line {text.count(chr(10), 0, hidden.start()) + 1} contains the invisible line break "
+                             f"U+{ord(hidden[0]):04X}")
         try:
             return yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
         except _Rejected:

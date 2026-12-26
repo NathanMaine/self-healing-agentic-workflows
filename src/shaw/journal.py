@@ -20,6 +20,7 @@ class Journal:
         self.run_id = run_id
         self.path = path
         self._file = file
+        self._size = 0
         self._failed = False
 
     @classmethod
@@ -28,7 +29,7 @@ class Journal:
         runs_dir = out_dir / "runs"
         runs_dir.mkdir(parents=True, exist_ok=True)
         path = runs_dir / f"{run_id}.journal.jsonl"
-        file = open(path, "xb", buffering=0, opener=lambda name, flags: os.open(name, flags, 0o600))
+        file = open(path, "ab", buffering=0, opener=lambda name, flags: os.open(name, flags | os.O_EXCL, 0o600))
         try:
             _sync_folder(runs_dir)
             _sync_folder(out_dir)
@@ -38,22 +39,30 @@ class Journal:
             raise
         return cls(run_id, path, file)
 
+    def _check_unchanged(self) -> None:
+        """Raise unless the file is still in its place and as long as we left it. A command may have cleaned it up."""
+        status = os.fstat(self._file.fileno())
+        if status.st_size != self._size or not os.path.samestat(status, os.stat(self.path)):
+            raise OSError(f"{self.path} was changed by something else")
+
     def append(self, entry: dict) -> None:
         """Add an entry with the current time, and return once it is flushed. If that fails, no entry can follow."""
         if self._file.closed:
             raise OSError("the journal is closed")
         if self._failed:
             raise OSError("the journal is incomplete because an earlier entry could not be written")
-        line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **entry}).encode("utf-8") + b"\n"
-        size = os.fstat(self._file.fileno()).st_size
         self._failed = True  # until it is known to have worked, so that no interruption can slip past
+        line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **entry}).encode("utf-8") + b"\n"
+        self._check_unchanged()
         try:
             _write_all(self._file, line)
             _sync(self._file.fileno())
         except BaseException:
             with contextlib.suppress(OSError):
-                self._file.truncate(size)
+                self._file.truncate(self._size)
             raise
+        self._size += len(line)
+        self._check_unchanged()
         self._failed = False
 
     def discard(self) -> None:
