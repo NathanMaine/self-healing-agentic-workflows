@@ -18,7 +18,8 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-TEXT_TARGETS = ("README.md", "docs", "scripts/demo")
+TEXT_TARGETS = ("README.md", "docs", "examples", "scripts/demo")
+BANNER = "real execution"  # harness.html shows it on every frame
 MEDIA_SUFFIXES = {".png", ".gif", ".mp4", ".webm"}
 PNG_CHUNKS_KEPT = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"}
 
@@ -179,7 +180,7 @@ def _scan_media(path: Path, blocklist, problems: list[str], counts: dict, skippe
         read = "\n".join(_ocr(frame) for frame in frames)
         counts["images and frames (OCR)"] += len(frames)
     # The banner is on every frame, so not reading it means OCR saw nothing and proves nothing.
-    if frames and "simulated" not in read.lower():
+    if frames and BANNER not in read.lower():
         problems.append(f"{where}: OCR could not read the banner, so OCR coverage is not established")
     problems += [f"{where}: {label} in OCR text" for label in find_leaks(read, blocklist)]
 

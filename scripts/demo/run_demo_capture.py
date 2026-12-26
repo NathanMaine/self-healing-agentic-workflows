@@ -1,7 +1,7 @@
-"""Run the real CLI against synthetic data and record it as screenshots, GIFs and an MP4.
+"""Run real workflows on made-up data and record it as screenshots, GIFs and an MP4.
 
-Everything runs in a temporary directory with a minimal environment. The CLI has no server,
-so no port is opened. The recording is made in docs/demo.partial/ and leak-scanned there. It replaces
+Every command shown is really run, in a temporary copy of examples/orders-report with a minimal environment.
+IDs, hashes and times are the real ones; only local paths are shortened. The recording is made in docs/demo.partial/ and leak-scanned there. It replaces
 the files in docs/demo/ only if the scan passes.
 
     pip install -e ".[dev]" -r scripts/demo/requirements.txt
@@ -24,6 +24,7 @@ from pathlib import Path
 import leak_scan
 
 REPO = leak_scan.REPO
+EXAMPLE = REPO / "examples" / "orders-report"
 HARNESS = Path(__file__).with_name("harness.html")
 OUT = REPO / "docs" / "demo"
 TIMEOUT = 120
@@ -32,30 +33,13 @@ MEDIA = (("screenshots", "*.png"), ("gifs", "*.gif"), ("videos", "*.mp4"))
 LOAD, VALIDATE, EXECUTE, WRITE, APPEND = range(5)
 ALL_STAGES = [LOAD, VALIDATE, EXECUTE, WRITE, APPEND]
 
+# Rejected before anything runs. The good first step would leave a file behind if it ran.
 WORKFLOWS = {
-    "acme-onboarding.yaml": """\
-id: acme-onboarding
-name: Acme onboarding (synthetic)
-steps:
-  - id: create-account
-    name: Create account for alex.rivera@acme.example
-  - id: notify-reviewer
-    name: Notify reviewer Jordan Taylor
-""",
-    "acme-report.json": """\
-{"id": "acme-report", "name": "Acme weekly report (synthetic)",
- "steps": [{"id": "collect-usage", "name": "Collect usage for demo_tok_000000"}]}
-""",
-    "duplicate-id.yaml": "id: acme-dup\nsteps:\n  - {id: notify, name: Email Alex}\n  - {id: notify, name: Email Jordan}\n",
-    "duplicate-key.yaml": "id: acme-dup\nsteps:\n  - {id: first, name: Would be lost}\nsteps:\n  - {id: second, name: Would win}\n",
-    "broken.yaml": "id: acme-broken\nsteps: [\n",
-    "extra-keys.yaml": "id: acme-extra\nsteps:\n  - {id: sync, name: Sync records, retries: 3}\n",
-    "alias-bomb.yaml": "\n".join(
-        ["a0: &a0 [x,x,x,x,x,x,x,x,x,x]"]
-        + [f"a{i}: &a{i} [{','.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 6)]
-        + ["name: *a5", "steps: [{id: sync}]", ""]
-    ),
-    "latin1.yaml": "id: acme-latin1\nname: Caf\u00e9 sync\nsteps: [{id: sync}]\n".encode("latin-1"),
+    "bad-last-step.yaml": "steps:\n  - {id: first, run: [touch, first-step-ran.txt]}\n  - {id: last, run: rm -rf data}\n",
+    "duplicate-key.yaml": "steps:\n  - {id: a, run: [echo, shown], run: [echo, hidden]}\n",
+    "misspelled.yaml": "steps:\n  - {id: a, run: [echo, hi], max_attemps: 3}\n",
+    "octal.yaml": "steps:\n  - {id: a, run: [echo, hi], timeout_s: 010}\n",
+    "alias.yaml": "steps:\n  - {id: a, run: &cmd [echo, hi]}\n  - {id: b, run: *cmd}\n",
 }
 
 
@@ -81,12 +65,13 @@ class Workspace:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        (root / "workflows").mkdir()
+        shutil.copytree(EXAMPLE, root, dirs_exist_ok=True)
+        for folder in ("inbox", "published", "rejected"):
+            (root / folder).mkdir()
         (root / "home").mkdir()
         (root / "tmp").mkdir()
         for name, text in WORKFLOWS.items():
-            data = text if isinstance(text, bytes) else text.encode("utf-8")
-            (root / "workflows" / name).write_bytes(data)
+            (root / "rejected" / name).write_text(text, encoding="utf-8")
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(root / "home"),
@@ -98,29 +83,13 @@ class Workspace:
             "NO_UPDATE_NOTIFIER": "1",
             "COLUMNS": "100",
         }
-        self.placeholders: dict[str, str] = {}
 
     def scrub(self, text: str) -> str:
-        """Drop colour codes and local paths, and give run IDs, run file hashes and timestamps stable placeholders."""
+        """Drop colour codes and local paths."""
         text = re.sub(r"\x1b\[[0-9;]*m", "", text)
         for path in (str(self.root.resolve()), str(self.root), str(REPO)):
             text = text.replace(path, ".")
-
-        def placeholder(template: str):
-            def sub(match: re.Match) -> str:
-                seen = self.placeholders.setdefault(match[0], "")
-                if not seen:
-                    n = sum(1 for v in self.placeholders.values() if v.startswith(template[:8])) + 1
-                    seen = self.placeholders[match[0]] = template.format(n)
-                return seen
-
-            return sub
-
-        text = re.sub(r'(?<="run_file_sha256": ")[0-9a-f]{64}', placeholder("f" * 48 + "{:016d}"), text)
-        text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}",
-                      placeholder("00000000-0000-4000-8000-{:012d}"), text)
-        return re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+\+00:00",
-                      placeholder("2026-01-15T09:00:{:02d}+00:00"), text)
+        return text
 
     def run(self, argv: list[str], display: str, *, expect: int = 0, must: str = "", cwd: Path | None = None,
             **kwargs) -> Command:
@@ -139,19 +108,17 @@ class Workspace:
         return command
 
     def shaw(self, workflow: str, *, out: str = "out", must: str = "Evidence appended to", **kwargs) -> Command:
-        return self.python("-m", "shaw", "run", "--workflow", f"workflows/{workflow}", "--out", out,
-                           must=must, **kwargs)
+        return self.python("-m", "shaw", "run", "--workflow", workflow, "--out", out, must=must, **kwargs)
 
-    def cat(self, relative: str, **kwargs) -> Command:
-        return self.run(["cat", relative], f"cat {self.scrub(relative)}", **kwargs)
-
-    def listing(self, **kwargs) -> Command:
-        command = self.run(["find", "out", "-type", "f"], "find out -type f | sort", **kwargs)
-        command.lines.sort()  # after substitution, so the order matches the placeholders shown
-        return command
+    def show(self, *argv: str, **kwargs) -> Command:
+        return self.run(list(argv), " ".join(argv), **kwargs)
 
     def runs(self) -> list[Path]:
-        return sorted((self.root / "out" / "runs").glob("*.json"))
+        """Oldest first."""
+        return sorted((self.root / "out" / "runs").glob("*.json"), key=lambda path: path.stat().st_mtime_ns)
+
+    def last(self) -> dict:
+        return json.loads(self.runs()[-1].read_text(encoding="utf-8"))
 
     def evidence(self) -> list[str]:
         return (self.root / "out" / "evidence.jsonl").read_text(encoding="utf-8").splitlines()
@@ -166,80 +133,104 @@ def check(condition: bool, claim: str) -> None:
 def storyboard(ws: Workspace) -> list[Scene]:
     """Run every command once, in order, and keep what it really printed."""
     scenes = [Scene(
-        "overview", "shaw: a workflow runner with an auditable record",
-        "One command loads a workflow, validates it, simulates it, then writes a run file and an evidence line.",
-        [ws.python("-m", "shaw", "run", "--help", must="--workflow"),
-         ws.cat("workflows/acme-onboarding.yaml", stages=[LOAD])],
+        "overview", "A workflow of real commands",
+        "Each step names a program to run. The first may be tried up to 8 times, because its input arrives late.",
+        [ws.python("-m", "shaw", "run", "--help", must="--workflow"), ws.show("cat", "workflow.yaml", stages=[LOAD])],
     )]
 
-    run = ws.shaw("acme-onboarding.yaml", stages=ALL_STAGES)
+    published = ws.root / "published" / "report.txt"
+    before = ws.show("ls", "inbox", "published", note="# both folders are empty: nothing delivered, nothing published")
+    check(not published.exists() and not list((ws.root / "inbox").iterdir()), "both folders start empty")
+    late = "sleep 2; cp orders.csv inbox/orders.csv"
+    delivery = subprocess.Popen(["sh", "-c", late], cwd=ws.root, env=ws.env)
+    run = ws.shaw("workflow.yaml", stages=ALL_STAGES)
+    check(delivery.wait(TIMEOUT) == 0, "the orders are delivered")
+    attempts = [(event["step_id"], event["status"]) for event in ws.last()["events"]]
+    failures = attempts.count(("collect", "failure"))
+    check(failures > 0 and attempts[failures:] == [(step, "success") for step in ("collect", "build", "publish")]
+          and ws.last()["simulated"] is False, "real failures are followed by a real recovery")
+    check(published.read_text(encoding="utf-8").endswith("220.00\n"), "the report adds up the delivered orders")
     scenes.append(Scene(
-        "run-workflow", "Run a workflow",
-        "Input: a YAML file. Output: one run file, one evidence line, and exit code 0.",
-        [run, ws.listing(stages=[WRITE, APPEND])],
+        "self-healing-run", "A real failure that heals",
+        "The orders arrive while the run is under way. cp really fails until they do, and is tried again.",
+        [before, Command(f"({late}) &", [], note="# another process delivers the file about 2 seconds from now"), run,
+         ws.python("show_run.py", stages=[EXECUTE]),
+         ws.show("cat", "published/report.txt", note="# made by the commands in the workflow")],
     ))
 
-    check(len(ws.runs()) == 1 and len(ws.evidence()) == 1, "one run writes one run file and one evidence line")
+    [journal] = (ws.root / "out" / "runs").glob("*.journal.jsonl")
+    entries = [json.loads(line)["event"] for line in journal.read_text(encoding="utf-8").splitlines()]
+    check(entries[0] == "run_started" and entries[-1] == "run_finished", "the journal covers the whole run")
+    scenes.append(Scene(
+        "journal", "The journal: written as it happens",
+        "One line is flushed to disk before and after every attempt, so even a run that is cut short leaves a trace.",
+        [ws.show("cat", journal.relative_to(ws.root).as_posix(), stages=[EXECUTE, WRITE])],
+    ))
+
     record = ws.runs()[0]
-    data = json.loads(record.read_text(encoding="utf-8"))
-    check([(e["status"], e["attempt"]) for e in data["events"]] == [("failure", 1), ("success", 2), ("success", 1)]
-          and data["success"] is True and data["simulated"] is True, "a simulated failure is followed by recovery")
+    [line] = map(json.loads, ws.evidence())
+    hashes = [ws.show("shasum", "-a", "256", path) for path in ("workflow.yaml", record.relative_to(ws.root).as_posix())]
+    check([command.lines[0].split()[0] for command in hashes] == [line["input_sha256"], line["run_file_sha256"]],
+          "the evidence line names the exact input and run file")
+    hashes[0].note = "# an independent tool gives the same two hashes: input_sha256, then run_file_sha256"
     scenes.append(Scene(
-        "run-record", "The run record: a failure, then a recovery",
-        "The first attempt of the first step is failed on purpose. The retry is recorded next to it.",
-        [ws.cat(record.relative_to(ws.root).as_posix(), stages=[EXECUTE, WRITE])],
+        "evidence", "Checking the evidence with another tool",
+        "Each run adds one line to evidence.jsonl. It names the input and the run file by SHA-256.",
+        [ws.show("cat", "out/evidence.jsonl", stages=[APPEND]), *hashes],
     ))
 
-    second = ws.shaw("acme-report.json", stages=ALL_STAGES)
-    check(len(ws.evidence()) == 2, "each run adds exactly one evidence line")
+    report = published.read_bytes()
+    damage = ws.show("cp", "orders-damaged.csv", "inbox/orders.csv", note="# this delivery has a word where an amount belongs")
+    run = ws.shaw("workflow.yaml", expect=1, must="step 'build' failed", stages=ALL_STAGES)
+    check(ws.last()["events"][-1]["status"] == "skipped" and published.read_bytes() == report,
+          "publish is skipped and the published report is unchanged")
     scenes.append(Scene(
-        "evidence-log", "JSON input and the append-only evidence log",
-        "JSON workflows work the same way. Each run adds exactly one line to evidence.jsonl.",
-        [second, ws.cat("out/evidence.jsonl", stages=[APPEND])],
+        "stopped-run", "A failure that must not heal",
+        "Damaged data stops the run with exit 1. The publish step is skipped, so the good report stays in place.",
+        [damage, run, ws.python("show_run.py", stages=[EXECUTE]),
+         ws.show("cat", "published/report.txt", note="# still the report from the good run")],
     ))
 
-    before = ws.runs(), ws.evidence()
-    rejected = [
-        ws.shaw("duplicate-id.yaml", expect=2, must="duplicate step id 'notify'", stages=[VALIDATE]),
-        ws.shaw("duplicate-key.yaml", expect=2, must="duplicate key 'steps'", stages=[VALIDATE]),
-        ws.shaw("broken.yaml", expect=2, must="not valid YAML", stages=[LOAD]),
-        ws.shaw("latin1.yaml", expect=2, must="can't decode byte", stages=[LOAD]),
-        ws.shaw("alias-bomb.yaml", expect=2, must="YAML aliases are not supported", stages=[LOAD],
-                note="# a few hundred bytes of YAML aliases that stand for a million items"),
-    ]
-    check((ws.runs(), ws.evidence()) == before, "rejected files write nothing")
+    slow = ws.show("cat", "too-slow.yaml", stages=[LOAD])
+    run = ws.shaw("too-slow.yaml", expect=1, must="step 'wait-forever' failed", stages=ALL_STAGES)
+    check(ws.last()["events"][0]["reason"] == "timeout", "the time limit ends the command")
     scenes.append(Scene(
-        "guardrails", "Validation guardrails",
-        "Ambiguous, oversized or unreadable input is rejected with exit 2 and writes nothing. Ignored keys are reported.",
-        [*rejected,
-         ws.listing(note="# the five rejected files added nothing"),
-         ws.shaw("extra-keys.yaml", must="ignoring unsupported keys: retries", stages=ALL_STAGES)],
+        "time-limit", "A command that never ends",
+        "The time limit stops the command and the helper it left in the background.",
+        [slow, run, ws.python("show_run.py", stages=[EXECUTE]),
+         ws.run(["pgrep", "-f", "sleep 31536"], "pgrep -f 'sleep 31536'", expect=1, exit=1,
+                note="# exit 1 from pgrep means that no such process is left")],
     ))
 
-    log = ws.root / "out" / "evidence.jsonl"
-    fragment = '{"run_id": "interrupted-wri'
-    with log.open("a", encoding="utf-8") as f:
-        f.write(fragment)
-    third = ws.shaw("acme-report.json", stages=ALL_STAGES)
-    check(ws.evidence()[-2] == fragment and json.loads(ws.evidence()[-1])["workflow_id"] == "acme-report",
-          "the half-written line stays apart from the next record")
-    tail = ws.run(["tail", "-n", "3", "out/evidence.jsonl"], "tail -n 3 out/evidence.jsonl", stages=[APPEND])
-    (ws.root / "blocked").write_text("a file where a directory is needed\n", encoding="utf-8")
-    third.note = "# fault injection: a half-written line was left at the end of evidence.jsonl"
+    known = ws.runs(), ws.evidence()
+    rejected = [ws.shaw(f"rejected/{name}", expect=2, must=message, stages=[VALIDATE]) for name, message in (
+        ("bad-last-step.yaml", "step 2 'run' must be a list of strings"),
+        ("duplicate-key.yaml", "duplicate key 'run'"),
+        ("misspelled.yaml", "unsupported key 'max_attemps'"),
+        ("octal.yaml", "plain decimal digits"),
+        ("alias.yaml", "YAML aliases are not supported"),
+    )]
+    check((ws.runs(), ws.evidence()) == known and not (ws.root / "first-step-ran.txt").exists(),
+          "rejected files run nothing and write nothing")
+    unwritable = ws.root / "blocked"
+    unwritable.write_text("a file where a folder is needed\n", encoding="utf-8")
     scenes.append(Scene(
-        "write-safety", "Recovering from a torn write, failing loudly on a bad one",
-        "A new record never glues onto a half-written line. An unwritable output is an error, not a success.",
-        [third, tail,
-         ws.shaw("acme-onboarding.yaml", expect=2, out="blocked", must="cannot write artifacts", stages=[WRITE],
-                 note="# 'blocked' is a regular file, so the output cannot be written")],
+        "guardrails", "Nothing runs unless everything is right",
+        "The whole file is checked, and the output folder tried, before the first command. Exit 2 means nothing was run.",
+        [ws.show("cat", "rejected/bad-last-step.yaml", stages=[LOAD], note="# the first step is fine, the last is not"),
+         *rejected,
+         ws.shaw("workflow.yaml", expect=2, out="blocked", must="nothing was run", stages=[WRITE],
+                 note="# 'blocked' is a regular file, so the run could not be recorded"),
+         ws.run(["ls", "first-step-ran.txt"], "ls first-step-ran.txt", expect=1 if sys.platform == "darwin" else 2, must="No such file",
+                note="# the good first step was not run either")],
     ))
 
     scenes.append(Scene(
         "verification", "Verification",
-        "The project test suite, then every artifact the demo produced.",
+        "The project test suite, then every record the demo produced.",
         [ws.python("-m", "pytest", "-q", "-p", "no:cacheprovider", must=" passed", cwd=REPO,
                    note="# run from the repository root"),
-         ws.listing(stages=[WRITE, APPEND])],
+         ws.show("find", "out", "-type", "f", stages=[WRITE, APPEND])],
     ))
     return scenes
 
@@ -248,7 +239,7 @@ def play(page, scene: Scene, position: str, blocklist, transcript: list[str]) ->
     page.evaluate("([t, c, n]) => scene(t, c, n)", [scene.title, scene.caption, position])
     page.wait_for_timeout(900)
     for command in scene.commands:
-        page.evaluate("([s, bad]) => stage(s, bad)", [command.stages, command.exit == 2])
+        page.evaluate("([s, bad]) => stage(s, bad)", [command.stages, bool(command.exit)])
         if command.note:
             page.evaluate("t => note(t)", command.note)
         page.evaluate("prompt_()")
@@ -338,7 +329,8 @@ def capture(ffmpeg: str, out: Path) -> int:
                               transcript, screenshots)
                 clips = {
                     name: record(browser, scenes, [slugs.index(slug)], root / "video", blocklist, transcript)
-                    for name, slug in (("02-validation-guardrails", "guardrails"), ("03-write-safety", "write-safety"))
+                    for name, slug in (("02-self-healing-run", "self-healing-run"), ("03-stopped-run", "stopped-run"),
+                                       ("04-time-limit", "time-limit"), ("05-guardrails", "guardrails"))
                 }
             finally:
                 browser.close()

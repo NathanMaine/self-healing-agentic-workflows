@@ -1,0 +1,8 @@
+id: too-slow
+name: A command that never ends, with a helper in the background
+steps:
+  - id: wait-forever
+    run: ["sh", "-c", "sleep 31536 & sleep 31536"]
+    timeout_s: 1
+  - id: never-reached
+    run: ["touch", "never-reached.txt"]

@@ -177,14 +177,14 @@ def tools(repo, tmp_path_factory, monkeypatch):
         (folder / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (folder / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_OCR", "SIMULATED")
+    monkeypatch.setenv("FAKE_OCR", "REAL EXECUTION")
     monkeypatch.setenv("FAKE_TAGS", "TAG:major_brand=isom")
     monkeypatch.setattr(leak_scan.shutil, "which", lambda name: str(folder / name) if name in scripts else None)
 
 
 @posix_only
 def test_text_read_from_an_image_is_scanned(repo, tools, monkeypatch):
-    monkeypatch.setenv("FAKE_OCR", "SIMULATED run on build-box-7")
+    monkeypatch.setenv("FAKE_OCR", "REAL EXECUTION run on build-box-7")
 
     assert leak_scan.scan()[0] == ["docs/shot.png: hostname in OCR text"]
 
@@ -193,7 +193,7 @@ def test_text_read_from_an_image_is_scanned(repo, tools, monkeypatch):
 def test_frames_taken_from_a_recording_are_scanned(repo, tools, monkeypatch):
     (repo / "docs" / "shot.png").unlink()
     (repo / "docs" / "clip.gif").write_bytes(b"GIF89a\x00")
-    monkeypatch.setenv("FAKE_OCR", "SIMULATED run on build-box-7")
+    monkeypatch.setenv("FAKE_OCR", "REAL EXECUTION run on build-box-7")
 
     assert leak_scan.scan()[0] == ["docs/clip.gif: hostname in OCR text"]
 

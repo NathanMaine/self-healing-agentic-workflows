@@ -1,0 +1,15 @@
+id: orders-report
+name: Build and publish the orders report
+steps:
+  - id: collect
+    name: Pick up the orders file, which another system delivers when it is ready
+    run: ["cp", "inbox/orders.csv", "orders.work.csv"]
+    max_attempts: 8
+    retry_delay_s: 1
+  - id: build
+    name: Add up the orders per customer
+    run: ["python3", "make_report.py", "orders.work.csv", "report.work.txt"]
+    timeout_s: 30
+  - id: publish
+    name: Replace the published report
+    run: ["cp", "report.work.txt", "published/report.txt"]

@@ -6,7 +6,7 @@ Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 basel
 
 **Intent (from repo docs).** `shaw` is a research prototype (`DISCLAIMER.md`) that explores agent workflows which detect failures, attempt recovery, and escalate when automation should stop (`README.md:3-4`, `SPEC.md:3`). `PLAN.md` orders the work as: (1) schema and executor, (2) validators and retries, (3) escalation rules, (4) examples. The constitution in `memory/constitution.md` is "Reliability, observability, and safe failure over cleverness."
 
-**What exists today.** A CLI that loads a workflow file, *simulates* one failure and one retry (`README.md:14`), and writes a run record plus an append-only evidence line. No step action is ever executed.
+**What existed at the first audit.** (Commands have been run for real since Run 9, see section 15.) A CLI that loads a workflow file, *simulates* one failure and one retry (`README.md:14`), and writes a run record plus an append-only evidence line. No step action is ever executed.
 
 **Primary flow.** `shaw run --workflow F --out D` -> `cli.main` -> `loader.load_workflow` -> `runner.execute_workflow` -> `evidence.write_artifacts` -> `D/runs/<run_id>.json` and `D/evidence.jsonl`.
 
@@ -163,9 +163,9 @@ Backlog, in order: F12, F14, F22, F16, F17.
 
 Open decisions (not mutated, because intent cannot be verified from the repo):
 
-- **OD1: What does a step execute?** Shell command, Python callable, or agent/tool call. This blocks real failure detection, validators, retries, and escalation, and it sets the security model (command and path safety, timeouts, cleanup).
+- **OD1: What does a step execute?** Decided in Run 9: a program with its arguments, without a shell. The question was: Shell command, Python callable, or agent/tool call. This blocks real failure detection, validators, retries, and escalation, and it sets the security model (command and path safety, timeouts, cleanup).
 - **OD2: Retry, fallback, and escalation schema.** Per-step or per-workflow; backoff and timeout defaults; what "escalate" emits and who receives it.
-- **OD3: Should unknown step keys become errors?** R4 warns only, to avoid breaking existing workflow files.
+- **OD3: Should unknown step keys become errors?** Decided in Run 9: yes. Before that, R4 warns only, to avoid breaking existing workflow files.
 - **OD4: Is 1,000 characters the right limit for an id or name?** R7 chose it; nothing in the repo states a limit. It is `MAX_JSON_LENGTH` in `loader.py`. Since R19 only strings are accepted, so raising it no longer risks the F21 crash.
 - **OD5: Should the loader do its own YAML merge?** Closed by R15: merge keys are rejected.
 
@@ -408,3 +408,19 @@ A separate review of the first version found no lost line. It found a 30-second 
 
 - If the log is moved after the check and before the line is written, the line stays with the moved file and the run still exits 0.
 - The demo media were not recorded again, so the test count in them is the earlier one.
+
+## 15. Run 9: Real Commands
+
+`shaw run` now runs commands ([plan](docs/plans/2026-12-26-command-execution.md), tasks 1 to 4). This closes the open finding F09 in part: steps, time limits and retries exist, escalation does not. A recorded run is in [docs/real-run.md](docs/real-run.md).
+
+### Behavior changes to accept or reject
+
+- The simulation is removed. Every step needs `run`, so workflow files made for the simulator are rejected.
+- Unsupported keys are errors. The warnings about them, and the limits on those warnings, are gone.
+- Exit 2 now promises that nothing was run. Exit 3 is new: commands were run and the record is incomplete.
+- The run file is kept if its evidence line cannot be written. Before, it was removed.
+- Windows is refused.
+
+### Residual risk
+
+- Task 5 of the plan is not done: `SIGTERM` to `shaw` leaves the running command running, Ctrl-C ends in a traceback with only a journal, and a whole run has no time limit.
