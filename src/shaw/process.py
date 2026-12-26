@@ -11,9 +11,10 @@ import selectors
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 TAIL_BYTES = 4096  # how much of the end of each output is kept
 GRACE_SECONDS = 5.0  # between asking a command to stop and killing it
@@ -104,20 +105,64 @@ def _clear_group(process: subprocess.Popen) -> str | None:
         time.sleep(POLL_SECONDS)
 
 
+class _Signals:
+    """Keeps signal handlers from raising at a point where the command would be lost and left running.
+
+    Blocking the signals instead would not do: the command would inherit the block.
+    """
+
+    def __init__(self) -> None:
+        self._before: dict[int, Any] = {}
+        self._received: list[int] = []
+        # Only the main thread runs handlers, and only it may change them.
+        self._usable = threading.current_thread() is threading.main_thread()
+
+    def _set(self, number: int, handler: Any) -> None:
+        self._before[number] = signal.getsignal(number)
+        signal.signal(number, handler)
+
+    def count_children(self) -> None:
+        """If SIGCHLD is ignored, exit codes are discarded and a failure would look like exit 0."""
+        if self._usable and signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            self._set(signal.SIGCHLD, signal.SIG_DFL)
+
+    def hold(self) -> None:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+            if self._usable and number not in self._before and callable(signal.getsignal(number)):
+                self._set(number, lambda received, frame: self._received.append(received))
+
+    def release(self) -> None:
+        """Put the stop handlers back and pass on what arrived. They may raise from here."""
+        for number in [number for number in self._before if number != signal.SIGCHLD]:
+            signal.signal(number, self._before.pop(number))
+        while self._received:
+            signal.raise_signal(self._received.pop(0))
+
+    def restore(self) -> None:
+        if signal.SIGCHLD in self._before:
+            signal.signal(signal.SIGCHLD, self._before.pop(signal.SIGCHLD))
+        self.release()
+
+
 def run_command(argv: list[str], timeout_s: float, stop_requested: Callable[[], bool]) -> CommandResult:
     """Run a command to its end, its time limit, or a request to stop. POSIX only.
 
-    No shell is involved. A child that moves itself to another session is out of reach and is left running.
+    No shell is involved. A child that moves itself to another session or process group is out of reach and is left running.
     """
     start = time.monotonic()
+    signals = _Signals()
+    process = output = None
     try:
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   start_new_session=True)
-    except (OSError, ValueError) as exc:  # ValueError: an argument no command can receive, such as one with a NUL
-        return CommandResult("not_started", error=str(exc))
+        signals.count_children()
+        signals.hold()
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       start_new_session=True)
+        except (OSError, ValueError) as exc:  # ValueError: an argument no command can receive, such as one with a NUL
+            return CommandResult("not_started", error=str(exc))
+        output = _Output(process)
+        signals.release()
 
-    output = _Output(process)
-    try:
         status = _wait(process, output, start + timeout_s, stop_requested)
         for number, seconds in ((signal.SIGTERM, GRACE_SECONDS), (signal.SIGKILL, SETTLE_SECONDS)):
             if process.returncode is None:
@@ -134,15 +179,19 @@ def run_command(argv: list[str], timeout_s: float, stop_requested: Callable[[], 
         while time.monotonic() < until and output.read(POLL_SECONDS):
             pass
     except BaseException:
-        if process.returncode is None:
-            _signal_group(process, signal.SIGKILL)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(SETTLE_SECONDS)
-        if process.returncode is not None:
-            _clear_group(process)
+        signals.hold()
+        if process is not None:
+            if process.returncode is None:
+                _signal_group(process, signal.SIGKILL)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(SETTLE_SECONDS)
+            if process.returncode is not None:
+                _clear_group(process)
         raise
     finally:
-        output.close()
+        if output is not None:
+            output.close()
+        signals.restore()
 
     code = process.returncode
     ended_by_signal = code is not None and code < 0

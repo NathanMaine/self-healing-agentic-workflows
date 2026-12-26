@@ -66,7 +66,26 @@ def test_arguments_are_not_interpreted_by_a_shell():
 
 
 def test_standard_input_is_empty():
-    assert run("cat", timeout_s=5).status == "exited"
+    # In a process of its own, because pytest already replaces standard input.
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from shaw.process import run_command\n"
+        "print(run_command(['cat'], 3, lambda: False).status)\n"
+    )
+    command = [sys.executable, "-B", "-c", script, str(SRC_ROOT)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as parent:
+        assert parent.stdout.read() == "exited\n"  # while the parent's own input is still open
+
+
+def test_output_written_just_before_the_end_is_kept(monkeypatch):
+    def finish_unread(command, *args):
+        command.wait(timeout=10)
+        return "exited"
+
+    monkeypatch.setattr(process, "_wait", finish_unread)
+
+    assert sh("echo last words").stdout_tail == b"last words\n"
 
 
 def test_timeout_kills_the_command_and_its_children(tmp_path):
@@ -180,6 +199,91 @@ def test_an_exception_while_waiting_kills_the_group(tmp_path):
 
     time.sleep(1.7)
     assert not marker.exists()
+
+
+@pytest.fixture
+def ctrl_c():
+    """Ctrl-C raises KeyboardInterrupt, even if the tests were started with it ignored."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+def test_ctrl_c_while_the_command_is_starting_kills_it(tmp_path, monkeypatch, ctrl_c):
+    marker = tmp_path / "marker"
+
+    class InterruptedPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.1)  # long enough for the handler to run in here
+
+    monkeypatch.setattr(process.subprocess, "Popen", InterruptedPopen)
+
+    with pytest.raises(KeyboardInterrupt):
+        sh('sleep 1; touch "$1"', marker)
+
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    time.sleep(1.2)
+    assert not marker.exists()
+
+
+def test_a_second_ctrl_c_during_cleanup_does_not_prevent_it(tmp_path, monkeypatch, ctrl_c):
+    marker = tmp_path / "marker"
+    real_killpg = os.killpg
+    calls = []
+
+    def interrupted_killpg(*args):
+        if not calls:
+            calls.append(os.kill(os.getpid(), signal.SIGINT))
+            time.sleep(0.1)
+        real_killpg(*args)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(process.os, "killpg", interrupted_killpg)
+
+    with pytest.raises(KeyboardInterrupt):
+        sh('sleep 1; touch "$1"', marker, stop_requested=interrupt)
+
+    assert calls
+    time.sleep(1.2)
+    assert not marker.exists()
+
+
+def test_failure_is_seen_when_the_parent_ignores_sigchld():
+    # A parent process can hand this setting down. The system then discards exit codes, and Python reports 0.
+    script = (
+        "import signal, sys\n"
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from shaw.process import run_command\n"
+        "result = run_command(['sh', '-c', 'exit 7'], 10, lambda: False)\n"
+        "print(result.exit_code, result.succeeded, signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN)\n"
+    )
+    done = subprocess.run([sys.executable, "-B", "-c", script, str(SRC_ROOT)], capture_output=True, text=True, timeout=30)
+
+    assert done.stdout == "7 False True\n", done.stderr
+
+
+def test_a_command_gets_time_to_finish_when_told_to_stop():
+    result = sh("trap 'sleep 0.5; echo tidy; exit 0' TERM; while :; do sleep 0.05; done", timeout_s=0.3)
+
+    assert (result.status, result.stdout_tail) == ("timed_out", b"tidy\n")
+
+
+def test_a_leftover_that_cannot_be_stopped_is_reported(monkeypatch):
+    def refused(*args):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(process.os, "killpg", refused)
+    monkeypatch.setattr(process, "SETTLE_SECONDS", 0.2)
+
+    result = run("true")
+
+    assert result.succeeded
+    assert "could not be stopped" in result.error
 
 
 def test_killing_a_finished_group_raises_nothing():

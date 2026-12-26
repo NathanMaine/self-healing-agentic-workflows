@@ -244,7 +244,8 @@ Before merge: drop the branch. After merge: revert the squash commit, which rest
 
 ## Accepted limits
 
-- A command that calls `setsid` escapes the timeout.
+- A child that moves to another session or process group escapes the timeout and the cleanup. `setsid` does this, and so does GNU `timeout` inside a script.
+- On Linux, a leftover running as another user (such as a background `sudo`) may go unreported if other leftovers were stopped.
 - If `shaw` is force-killed, its command keeps running; the journal shows it started.
 - While `shaw` is suspended with Ctrl-Z, its command keeps running and the timeout is not enforced until it resumes.
 - If the disk hangs during the final flush, stop signals wait for it.
