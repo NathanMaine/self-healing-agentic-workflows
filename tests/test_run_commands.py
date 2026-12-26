@@ -288,6 +288,9 @@ def test_output_and_argv_stay_out_of_the_evidence_log(shaw):
     shaw({"id": "a", "run": ["sh", "-c", "echo printed-secret; exit 1", "typed-secret"]})
 
     assert "secret" not in Path("out/evidence.jsonl").read_text()
+    [journal_file] = Path("out/runs").glob("*.journal.jsonl")
+    assert "printed-secret\\n" not in journal_file.read_text()  # the arguments are there, the output is not
+    assert "_tail" not in journal_file.read_text()
 
 
 def test_records_are_readable_by_their_owner_only(shaw):
@@ -321,3 +324,93 @@ def test_a_leftover_that_could_not_be_stopped_is_reported(shaw, monkeypatch, cap
     assert result.code == 0
     assert result.records[0]["events"][0]["error"] == "something is still running"
     assert "step 'a': something is still running" in capsys.readouterr().err
+
+
+def test_an_attempt_that_could_not_be_stopped_is_not_repeated(shaw, monkeypatch, capsys):
+    from shaw.process import CommandResult
+
+    monkeypatch.setattr(runner, "run_command", lambda *args: CommandResult("timed_out", error="it may still be running"))
+
+    result = shaw({"id": "a", "run": ["x"], "max_attempts": 3})
+
+    assert (result.code, result.events) == (1, [("a", 1, "failure", "timeout")])
+    assert "step 'a' was not tried again: it may still be running" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("swap", ["ln -sf /dev/null out/evidence.jsonl",
+                                  "rm out/evidence.jsonl; mkfifo out/evidence.jsonl"])
+def test_a_log_swapped_for_something_else_during_the_run_is_noticed(shaw, capsys, swap):
+    # The line would be lost in one, and wait for ever in the other.
+    result = shaw({"id": "a", "run": ["sh", "-c", swap]})
+
+    assert result.code == 3
+    assert "no longer a regular file" in capsys.readouterr().err
+    assert len(result.records) == 1 and "run_finished" not in result.journal
+
+
+@pytest.mark.parametrize("plant", ["ln -s ../../target", "touch"])
+def test_a_planted_partial_file_is_not_written_through(shaw, plant):
+    Path("target").write_text("untouched")
+
+    result = shaw({"id": "a", "run": ["sh", "-c", f'for j in out/runs/*.journal.jsonl; do {plant} "${{j%.journal.jsonl}}.json.partial"; done']})
+
+    assert result.code == 0
+    assert Path("target").read_text() == "untouched"
+    [run_file] = [path for path in Path("out/runs").glob("*.json")]
+    assert not run_file.is_symlink() and stat.S_IMODE(run_file.stat().st_mode) == 0o600
+
+
+def test_the_reason_the_journal_failed_is_shown_even_if_the_step_succeeded(shaw, monkeypatch, capsys):
+    fail_writes_to(monkeypatch, ".journal.jsonl", after=2)
+
+    assert shaw(touch("a")).code == 3
+    assert "No space left on device" in capsys.readouterr().err
+
+
+def test_a_late_error_from_closing_the_journal_changes_nothing(shaw, monkeypatch):
+    class LateError:
+        def __init__(self, file):
+            self.file = file
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+        def close(self):
+            self.file.close()
+            raise OSError(69, "Disk quota exceeded")
+
+    create = journal.Journal.create
+
+    def create_with_late_error(*args):
+        made = create(*args)
+        made._file = LateError(made._file)
+        return made
+
+    monkeypatch.setattr(cli.Journal, "create", create_with_late_error)
+
+    assert shaw(touch("a")).code == 0
+
+
+def test_a_journal_that_cannot_be_removed_still_means_nothing_ran(shaw, monkeypatch):
+    fail_writes_to(monkeypatch, ".journal.jsonl")
+    real_unlink = Path.unlink
+
+    def unlink(self, **kwargs):
+        if self.name.endswith(".journal.jsonl"):
+            raise PermissionError(13, "Permission denied")
+        real_unlink(self, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    assert shaw(touch("a")).code == 2
+    assert not Path("a").exists()
+
+
+def test_the_journal_is_closed_after_the_run(shaw, monkeypatch):
+    made = []
+    create = journal.Journal.create
+    monkeypatch.setattr(cli.Journal, "create", lambda *args: made.append(create(*args)) or made[0])
+
+    shaw(touch("a"))
+
+    assert made[0]._file.closed

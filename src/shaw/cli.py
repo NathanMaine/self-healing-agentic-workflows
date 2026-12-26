@@ -93,7 +93,7 @@ def _run(argv: list[str] | None) -> int:
 def _execute(workflow: dict[str, Any], out_dir: Path) -> int:
     """Run the workflow and record it. Exit code 2 promises that no command was started."""
     try:
-        check_log(out_dir)
+        log_is_file = check_log(out_dir)
         journal = Journal.create(out_dir, str(uuid.uuid4()))
     except OSError as exc:
         return _fail(f"cannot write to the output folder, so nothing was run: {exc}")
@@ -102,9 +102,9 @@ def _execute(workflow: dict[str, Any], out_dir: Path) -> int:
         for event in run_record["events"]:
             if event.get("error"):
                 _report("warning", f"step '{event['step_id']}': {event['error']}")
-        if not run_record["success"]:
+        if not run_record["success"] or journal.failed:
             _report("error", run_record["notes"])
-        run_path, evidence_path = write_artifacts(run_record, out_dir)
+        run_path, evidence_path = write_artifacts(run_record, out_dir, log_is_file)
         journal.append({"event": "run_finished", "outcome": run_record["outcome"]})
     except NothingRan as exc:
         journal.discard()

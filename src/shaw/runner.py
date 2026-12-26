@@ -74,6 +74,8 @@ def _run_step(step: dict, journal: Journal, stop_requested: Callable[[], bool], 
             return f"step '{step['id']}' could not be started"
         if event["reason"] == "interrupted":
             return f"stopped during step '{step['id']}'"
+        if event["error"]:  # two copies of a command could get in each other's way
+            return f"step '{step['id']}' was not tried again: {event['error']}"
     return f"step '{step['id']}' failed after {attempt} attempt{'s' if attempt > 1 else ''}"
 
 

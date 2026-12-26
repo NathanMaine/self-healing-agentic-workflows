@@ -21,7 +21,7 @@ class Journal:
         self.path = path
         self._file = file
         self._size = 0
-        self._failed = False
+        self.failed = False
 
     @classmethod
     def create(cls, out_dir: Path, run_id: str) -> Journal:
@@ -49,9 +49,9 @@ class Journal:
         """Add an entry with the current time, and return once it is flushed. If that fails, no entry can follow."""
         if self._file.closed:
             raise OSError("the journal is closed")
-        if self._failed:
+        if self.failed:
             raise OSError("the journal is incomplete because an earlier entry could not be written")
-        self._failed = True  # until it is known to have worked, so that no interruption can slip past
+        self.failed = True  # until it is known to have worked, so that no interruption can slip past
         line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **entry}).encode("utf-8") + b"\n"
         self._check_unchanged()
         try:
@@ -63,12 +63,14 @@ class Journal:
             raise
         self._size += len(line)
         self._check_unchanged()
-        self._failed = False
+        self.failed = False
 
     def discard(self) -> None:
-        """Remove the journal of a run that never started a command."""
-        self._file.close()
-        self.path.unlink(missing_ok=True)
+        """Remove the journal of a run that never started a command, if that is still possible."""
+        self.close()
+        with contextlib.suppress(OSError):
+            self.path.unlink(missing_ok=True)
 
     def close(self) -> None:
-        self._file.close()
+        with contextlib.suppress(OSError):  # every entry was flushed when it was written
+            self._file.close()

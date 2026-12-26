@@ -92,17 +92,20 @@ def test_half_a_character_is_rejected(tmp_path, template, where, suffix):
     assert "\U0001f600" in json.dumps(pair, ensure_ascii=False)
 
 
-@pytest.mark.parametrize("content", [
-    "steps: [{run: [echo, seen]}]\n!!value steps: [{run: [echo, runs]}]\n",
-    "steps: [{run: [echo, seen]}]\n!!str {=: steps}: [{run: [echo, runs]}]\n",
-    "steps: [{run: [echo, seen], !!value run: [echo, runs]}]\n",
-    "steps:\n  - run: [echo, seen]\n    !!str {=: run}: [echo, runs]\n",
-    "steps: [{id: a, 1: x, 0x1: y}]\n",
-    "steps: [{id: a, yes: x, true: y}]\n",
+REPEATED, OBJECT = "duplicate key '.+' at line [123]", "an object cannot stand for a single value"
+
+
+@pytest.mark.parametrize("content, message", [
+    ("steps: [{run: [echo, seen]}]\n!!value steps: [{run: [echo, runs]}]\n", REPEATED),
+    ("steps: [{run: [echo, seen]}]\n!!str {=: steps}: [{run: [echo, runs]}]\n", OBJECT),
+    ("steps: [{run: [echo, seen], !!value run: [echo, runs]}]\n", REPEATED),
+    ("steps:\n  - run: [echo, seen]\n    !!str {=: run}: [echo, runs]\n", OBJECT),
+    ("steps: [{id: a, 1: x, 0x1: y}]\n", REPEATED),
+    ("steps: [{id: a, yes: x, true: y}]\n", REPEATED),
 ])
-def test_value_tag_cannot_repeat_a_key(tmp_path, content):
+def test_value_tag_cannot_repeat_a_key(tmp_path, content, message):
     # Otherwise a reader sees one command and another one runs.
-    with pytest.raises(ValueError, match="duplicate key '.+' at line [123]|an object cannot stand for a single value"):
+    with pytest.raises(ValueError, match=message):
         load(tmp_path, content)
 
 
@@ -144,13 +147,17 @@ def test_an_endless_input_is_rejected(tmp_path):
     assert "larger than 1 MiB" in done.stderr
 
 
-@pytest.mark.parametrize("character", ["\x85", "\u2028", "\u2029"])
+@pytest.mark.parametrize("character", ["\r", "\x85", "\u2028", "\u2029"])
 def test_a_line_break_that_editors_do_not_show_is_rejected(tmp_path, character):
     # YAML ends the comment there, so a command that looks commented out would run.
     content = f"steps:\n  - id: a\n    # disabled for now{character}    run: [rm, data]\n"
 
     with pytest.raises(ValueError, match="line 3 contains the invisible line break"):
         load(tmp_path, content)
+
+
+def test_windows_line_endings_are_accepted(tmp_path):
+    assert load(tmp_path, b"steps:\r\n  # note\r\n  - run: [echo, hi]\r\n")["steps"][0]["run"] == ["echo", "hi"]
 
 
 def test_an_escaped_line_break_character_is_text(tmp_path):

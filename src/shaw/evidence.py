@@ -56,12 +56,14 @@ def _open_for_append(path: Path, mode: str) -> io.FileIO:
         raise PermissionError(exc.errno, "cannot be opened for reading and appending", str(path)) from None
 
 
-def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
+def _open_log(path: Path, must_be_file: bool) -> tuple[io.FileIO, bool, bool]:
     """Open and lock the log. Returns the file, whether it is a regular file, and whether it is locked."""
     deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
     while True:
         # A regular file is also read, to see how it ends. A pipe opened for both would never wait for its reader.
         before = _look(path)
+        if must_be_file and before and not stat.S_ISREG(before.st_mode):
+            raise OSError(f"{path} is no longer a regular file")
         mode = "ab" if before and not stat.S_ISREG(before.st_mode) else "a+b"
         log = _open_for_append(path, mode)
         try:
@@ -82,8 +84,11 @@ def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
         time.sleep(0.01)
 
 
-def check_log(out_dir: Path) -> None:
-    """Raise if the log could not be written, before anything is run. Creates the folder and the log if missing."""
+def check_log(out_dir: Path) -> bool:
+    """Raise if the log could not be written, before anything is run. Creates the folder and the log if missing.
+
+    Returns whether the log is a regular file, rather than a pipe or device.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "evidence.jsonl"
     if _look(path) is None:
@@ -91,10 +96,12 @@ def check_log(out_dir: Path) -> None:
     found = _look(path)
     if found is None or stat.S_ISREG(found.st_mode):
         _open_for_append(path, "a+b").close()
+        return True
     elif stat.S_ISDIR(found.st_mode):
         raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
     elif not os.access(path, os.W_OK):  # opening and closing a pipe would tell its reader that the log has ended
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    return False
 
 
 def _write_all(f: io.FileIO, data: bytes) -> None:
@@ -160,11 +167,12 @@ def _stop_signals_held():
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
-def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
+def write_artifacts(run: dict, out_dir: Path, log_was_file: bool = False) -> tuple[Path, Path]:
     """Write the run file and its evidence line, or raise.
 
     The run file comes first and is kept if the line fails, even if the log never becomes free: commands have run, and
     it is the only place their output is stored.
+    A log that was a regular file when it was checked must still be one, because a command may have replaced it.
     A line that failed is cut back, except where the log cannot be locked: that could remove another run's line.
     """
     runs_dir = out_dir / "runs"
@@ -189,7 +197,8 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
     with _stop_signals_held():
         try:
             # Commands and their output can hold secrets, so only the owner may read them.
-            with open(partial_path, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+            partial_path.unlink(missing_ok=True)  # a command could have put a link here
+            with open(partial_path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
                 f.write(record)
                 f.flush()
                 _sync(f.fileno())
@@ -201,7 +210,7 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
 
     committed = False
     try:
-        log, regular, locked = _open_log(evidence_path)
+        log, regular, locked = _open_log(evidence_path, log_was_file)
         with log:
             # A pipe can block for as long as its reader likes, so there a request to stop must get through.
             with _stop_signals_held() if regular else nullcontext():

@@ -304,6 +304,7 @@ def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
     runs, lines = recorded(tmp_path / "out")
     assert len(runs) == 1
     assert lines == runs
+    assert not list((tmp_path / "out" / "runs").glob("*.partial"))
 
 
 @posix_only

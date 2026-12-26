@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import datetime
 import hashlib
-import io
 import json
 import os
 import re
@@ -103,13 +102,12 @@ def _read_structured_file(path: Path) -> tuple[Any, str]:
         raw = f.read(MAX_FILE_BYTES + 1)  # read once, so that the hash and the parse cannot see different files
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError(f"the file is larger than {MAX_FILE_BYTES // 1024 ** 2} MiB")
-    text = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read()  # line endings as read_text gives them
-    return _parse(text, path), hashlib.sha256(raw).hexdigest()
+    return _parse(raw.decode("utf-8"), path), hashlib.sha256(raw).hexdigest()
 
 
 def _parse(text: str, path: Path) -> Any:
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
-        hidden = re.search("[\x85\u2028\u2029]", text)
+        hidden = re.search("\r(?!\n)|[\x85\u2028\u2029]", text)
         if hidden:  # it would end a comment, so a command that looks commented out would run
             raise ValueError(f"line {text.count(chr(10), 0, hidden.start()) + 1} contains the invisible line break "
                              f"U+{ord(hidden[0]):04X}")
