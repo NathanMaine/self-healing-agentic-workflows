@@ -22,6 +22,7 @@ def load(tmp_path, content, suffix=".yaml"):
 
 
 def load_step(tmp_path, fields):
+    fields += "" if "run:" in fields else ", run: [echo]"
     return load(tmp_path, f"steps: [{{{fields}}}]\n")["steps"][0]
 
 
@@ -75,10 +76,10 @@ def test_long_arguments_are_allowed(tmp_path):
 
 
 @pytest.mark.parametrize("template, where", [
-    ('{"id": %s, "steps": [{}]}', "workflow 'id'"),
-    ('{"name": %s, "steps": [{}]}', "workflow 'name'"),
-    ('{"steps": [{"id": %s}]}', "step 1 'id'"),
-    ('{"steps": [{"name": %s}]}', "step 1 'name'"),
+    ('{"id": %s, "steps": [{"run": ["echo"]}]}', "workflow 'id'"),
+    ('{"name": %s, "steps": [{"run": ["echo"]}]}', "workflow 'name'"),
+    ('{"steps": [{"id": %s, "run": ["echo"]}]}', "step 1 'id'"),
+    ('{"steps": [{"name": %s, "run": ["echo"]}]}', "step 1 'name'"),
     ('{"steps": [{"run": ["echo", %s]}]}', "step 1 'run' item 2"),
 ])
 @pytest.mark.parametrize("suffix", [".json", ".yaml"])
@@ -116,10 +117,10 @@ def test_a_bad_last_step_rejects_the_file(tmp_path, capsys):
 
 @pytest.mark.parametrize("suffix", [".yaml", ".json"])
 def test_file_and_step_limits(tmp_path, suffix):
-    whole = json.dumps({"steps": [{}] * 100})
+    whole = json.dumps({"steps": [{"run": ["echo"]}] * 100})
     assert len(load(tmp_path, whole, suffix)["steps"]) == 100
     with pytest.raises(ValueError, match="has 101 steps; the limit is 100"):
-        load(tmp_path, json.dumps({"steps": [{}] * 101}), suffix)
+        load(tmp_path, json.dumps({"steps": [{"run": ["echo"]}] * 101}), suffix)
 
     limit = 1024 * 1024
     load(tmp_path, whole + " " * (limit - len(whole)), suffix)

@@ -15,15 +15,13 @@ except ImportError:  # pragma: no cover
 
 # Longest id or name, counted in characters of JSON, quotes included.
 MAX_JSON_LENGTH = 1000
+COMMAND_FORM = 'a list of strings, such as ["echo", "hello"]'
 MAX_FILE_BYTES = 1024 * 1024
 MAX_STEPS = 100
 # Lowest and highest value of each whole number a step can set.
 STEP_NUMBERS = {"timeout_s": (1, 3600), "max_attempts": (1, 10), "retry_delay_s": (0, 300)}
-# How much of an ignored key, and how many of them, a warning repeats.
-MAX_WARNING_KEY_LENGTH = 50
-MAX_WARNING_KEYS = 20
-# Warnings about ignored keys printed for one file.
-MAX_WARNINGS = 20
+STEP_DEFAULTS = {"timeout_s": 60, "max_attempts": 1, "retry_delay_s": 0}
+MAX_SHOWN_KEY_LENGTH = 50  # how much of an unsupported key an error repeats
 
 
 class _Rejected(ValueError):
@@ -152,7 +150,7 @@ def _check_text(value: Any, where: str) -> None:
 
 def _check_command(run: Any, where: str) -> None:
     if not isinstance(run, list) or not run:
-        raise ValueError(f'{where} must be a list of strings, such as ["echo", "hello"]')
+        raise ValueError(f"{where} must be {COMMAND_FORM}")
     for number, item in enumerate(run, start=1):
         _check_string(item, f"{where} item {number}")
         if "\0" in item:
@@ -167,12 +165,14 @@ def _normalize_steps(steps: list[Any]) -> list[dict]:
     for idx, step in enumerate(steps, start=1):
         if not isinstance(step, dict):
             raise ValueError(f"step {idx} must be an object")
-        step = {"id": f"step-{idx}", **step}
+        step = {"id": f"step-{idx}", **STEP_DEFAULTS, **step}
         for field in ("id", "name"):
             if field in step:
                 _check_text(step[field], f"step {idx} '{field}'")
-        if "run" in step:
-            _check_command(step["run"], f"step {idx} 'run'")
+        _check_keys(f"step {idx}", step, {"id", "name", "run", *STEP_NUMBERS})
+        if "run" not in step:
+            raise ValueError(f"step {idx} needs 'run', {COMMAND_FORM}")
+        _check_command(step["run"], f"step {idx} 'run'")
         for field, (low, high) in STEP_NUMBERS.items():
             # type() rather than isinstance(), because True is an int
             if field in step and not (type(step[field]) is int and low <= step[field] <= high):
@@ -185,15 +185,11 @@ def _normalize_steps(steps: list[Any]) -> list[dict]:
     return normalized
 
 
-def _ignored_key_warnings(where: str, data: dict, supported: set[str]) -> list[str]:
-    ignored = sorted(str(key) for key in data if key not in supported)
-    if not ignored:
-        return []
-    names = [key if len(key) <= MAX_WARNING_KEY_LENGTH else f"{key[:MAX_WARNING_KEY_LENGTH]}..."
-             for key in ignored[:MAX_WARNING_KEYS]]
-    if len(ignored) > MAX_WARNING_KEYS:
-        names.append(f"and {len(ignored) - MAX_WARNING_KEYS} more")
-    return [f"{where}: ignoring unsupported keys: {', '.join(names)}"]
+def _check_keys(where: str, data: dict, supported: set[str]) -> None:
+    for key in data:
+        if key not in supported:
+            shown = str(key) if len(str(key)) <= MAX_SHOWN_KEY_LENGTH else f"{str(key)[:MAX_SHOWN_KEY_LENGTH]}..."
+            raise ValueError(f"{where} has an unsupported key '{shown}'")
 
 
 def load_workflow(path: Path) -> Dict[str, Any]:
@@ -210,21 +206,11 @@ def load_workflow(path: Path) -> Dict[str, Any]:
     for key in ("id", "name"):
         if key in data:
             _check_text(data[key], f"workflow '{key}'")
+    _check_keys("the workflow", data, {"id", "name", "steps"})
     normalized = _normalize_steps(steps)
-    warnings = _ignored_key_warnings("workflow", data, {"id", "name", "steps"})
-    hidden = 0
-    for step in normalized:
-        found = _ignored_key_warnings(f"step '{step['id']}'", step, {"id", "name"})
-        if len(warnings) < MAX_WARNINGS:
-            warnings += found
-        else:
-            hidden += len(found)
-    if hidden:
-        warnings.append(f"{hidden} more warnings not shown")
     return {
         "id": data.get("id", "workflow"),
         "name": data.get("name", "Workflow"),
         "input_sha256": input_sha256,
         "steps": normalized,
-        "warnings": warnings,
     }

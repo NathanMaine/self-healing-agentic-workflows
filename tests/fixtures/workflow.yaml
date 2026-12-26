@@ -2,6 +2,6 @@
   "id": "test-workflow",
   "name": "Test workflow",
   "steps": [
-    {"id": "step-1", "name": "Do thing"}
+    {"id": "step-1", "name": "Do thing", "run": ["echo", "done"]}
   ]
 }

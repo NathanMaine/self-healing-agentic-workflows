@@ -30,10 +30,10 @@ def assert_rejected(tmp_path, code, err, expected):
     ("content", "line"),
     [
         ("s: &s {k: 1}\nsteps: [*s, *s]\n", 2),
-        ("d: &d [x]\nsteps: [{id: *d}]\n", 2),
-        ("a: &a a\nname: *a\nsteps: [{id: s}]\n", 2),
+        ("d: &d [x]\nsteps: [{id: *d, run: [echo]}]\n", 2),
+        ("a: &a a\nname: *a\nsteps: [{id: s, run: [echo]}]\n", 2),
         ("b: &b {id: s}\nsteps: [{<<: *b}]\n", 2),
-        ("a: &a [*a]\nsteps: [{id: s}]\n", 1),
+        ("a: &a [*a]\nsteps: [{id: s, run: [echo]}]\n", 1),
         # An alias to an anchor that does not exist is still an alias.
         ("steps: [*nothing]\n", 1),
     ],
@@ -47,7 +47,7 @@ def test_yaml_aliases_are_rejected(tmp_path, capsys, content, line):
 
 @pytest.mark.parametrize(
     "content",
-    ["steps: [{<<: {id: a}}]\n", "steps: [{<<: [{id: a}, {name: b}]}]\n", "<<: {steps: [{id: a}]}\n"],
+    ["steps: [{<<: {id: a, run: [echo]}}]\n", "steps: [{<<: [{id: a, run: [echo]}, {name: b}]}]\n", "<<: {steps: [{id: a, run: [echo]}]}\n"],
     ids=["inline", "inline-list", "top-level"],
 )
 def test_yaml_merge_keys_are_rejected_even_without_an_alias(tmp_path, capsys, content):
@@ -58,13 +58,19 @@ def test_yaml_merge_keys_are_rejected_even_without_an_alias(tmp_path, capsys, co
 
 @pytest.mark.parametrize(
     "content",
-    ["steps: [&unused {id: a}]\n", "steps: [{id: a, '<<': 1}]\n", "steps: [{id: a, name: '*b <<'}]\n"],
-    ids=["anchor-alone", "quoted-merge-key", "text-that-looks-like-one"],
+    ["steps: [&unused {id: a, run: [echo]}]\n", "steps: [{id: a, run: [echo, '<<']}]\n", "steps: [{id: a, name: '*b <<', run: [echo]}]\n"],
+    ids=["anchor-alone", "quoted-merge-sign", "text-that-looks-like-one"],
 )
 def test_what_only_looks_like_an_alias_or_merge_still_loads(tmp_path, capsys, content):
     code, err = run_cli(tmp_path, capsys, content)
 
     assert code == 0, err
+
+
+def test_a_quoted_merge_key_is_an_ordinary_key(tmp_path, capsys):
+    code, err = run_cli(tmp_path, capsys, "steps: [{id: a, '<<': 1, run: [echo]}]\n")
+
+    assert_rejected(tmp_path, code, err, "step 1 has an unsupported key '<<'")
 
 
 def test_required_pyyaml_stays_at_or_above_6_0_5():

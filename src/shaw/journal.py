@@ -16,8 +16,9 @@ from .evidence import _sync, _sync_folder, _write_all
 
 
 class Journal:
-    def __init__(self, run_id: str, file: io.FileIO) -> None:
+    def __init__(self, run_id: str, path: Path, file: io.FileIO) -> None:
         self.run_id = run_id
+        self.path = path
         self._file = file
         self._failed = False
 
@@ -35,7 +36,7 @@ class Journal:
             file.close()
             path.unlink(missing_ok=True)
             raise
-        return cls(run_id, file)
+        return cls(run_id, path, file)
 
     def append(self, entry: dict) -> None:
         """Add an entry with the current time, and return once it is flushed. If that fails, no entry can follow."""
@@ -54,6 +55,11 @@ class Journal:
                 self._file.truncate(size)
             raise
         self._failed = False
+
+    def discard(self) -> None:
+        """Remove the journal of a run that never started a command."""
+        self._file.close()
+        self.path.unlink(missing_ok=True)
 
     def close(self) -> None:
         self._file.close()

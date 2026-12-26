@@ -6,6 +6,8 @@ import pytest
 sys.path.append(str(Path(__file__).resolve().parents[1] / "src"))
 
 from shaw import cli, runner
+from shaw.journal import Journal
+from shaw.loader import load_workflow
 
 
 def write_workflow(tmp_path, content):
@@ -14,28 +16,26 @@ def write_workflow(tmp_path, content):
     return ["run", "--workflow", str(workflow), "--out", str(tmp_path / "out")]
 
 
-def test_ignored_config_keys_are_reported(tmp_path, capsys):
-    args = write_workflow(
-        tmp_path,
-        "on_failure: page-oncall\nsteps: [{id: deploy, name: Deploy, command: 'false', retries: 0}]\n",
-    )
-
-    assert cli.main(args) == 0
-
-    err = capsys.readouterr().err
-    assert "shaw: warning: workflow: ignoring unsupported keys: on_failure\n" in err
-    assert "shaw: warning: step 'deploy': ignoring unsupported keys: command, retries\n" in err
+@pytest.mark.parametrize("content, message", [
+    ("on_failure: page-oncall\nsteps: [{id: a, run: [echo]}]\n", "the workflow has an unsupported key 'on_failure'"),
+    ("steps: [{id: deploy, run: [echo], retries: 0}]\n", "step 1 has an unsupported key 'retries'"),
+    (f"? {'x' * 5000}\n: 1\nsteps: [{{id: a, run: [echo]}}]\n", f"unsupported key '{'x' * 50}...'\n"),
+])
+def test_unsupported_keys_are_rejected(tmp_path, capsys, content, message):
+    assert cli.main(write_workflow(tmp_path, content)) == 2
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 def test_workflow_text_cannot_forge_extra_output_lines(tmp_path, capsys):
-    args = write_workflow(tmp_path, '"x\\nshaw: error: forged": 1\nsteps: [{id: a}]\n')
+    args = write_workflow(tmp_path, '"x\\nshaw: error: forged": 1\nsteps: [{id: a, run: [echo]}]\n')
 
-    assert cli.main(args) == 0
+    assert cli.main(args) == 2
     assert capsys.readouterr().err.count("\n") == 1
 
 
-def test_supported_keys_produce_no_warning(tmp_path, capsys):
-    args = write_workflow(tmp_path, "id: w\nname: W\nsteps: [{id: a, name: A}]\n")
+def test_a_successful_run_prints_nothing_to_stderr(tmp_path, capsys):
+    args = write_workflow(tmp_path, "id: w\nname: W\nsteps: [{id: a, name: A, run: [echo]}]\n")
 
     assert cli.main(args) == 0
     assert capsys.readouterr().err == ""
@@ -47,7 +47,7 @@ def test_supported_keys_produce_no_warning(tmp_path, capsys):
         ([("a", "failure"), ("a", "success")], True),
         ([("a", "failure"), ("a", "failure")], False),
         ([("a", "success"), ("b", "failure")], False),
-        ([(True, "failure"), (1, "success")], False),
+        ([("a", "success"), ("b", "skipped")], False),
     ],
 )
 def test_success_follows_each_steps_final_outcome(outcomes, expected):
@@ -56,16 +56,19 @@ def test_success_follows_each_steps_final_outcome(outcomes, expected):
     assert runner.all_steps_succeeded(events) is expected
 
 
-def test_run_success_is_derived_from_step_outcomes(monkeypatch):
+def test_run_success_is_derived_from_step_outcomes(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "all_steps_succeeded", lambda events: False)
 
-    assert runner.execute_workflow({"steps": [{"id": "a"}]})["success"] is False
+    workflow = load_workflow(Path(write_workflow(tmp_path, "steps: [{id: a, run: [echo]}]\n")[2]))
+    record = runner.execute_workflow(workflow, Journal.create(tmp_path / "out", "r1"), lambda: False)
+
+    assert (record["success"], record["outcome"]) == (False, "failed")
 
 
 def test_unsuccessful_run_exits_nonzero_and_is_still_recorded(tmp_path, monkeypatch):
-    args = write_workflow(tmp_path, "steps: [{id: a}]\n")
+    args = write_workflow(tmp_path, "steps: [{id: a, run: [echo]}]\n")
     real_execute = cli.execute_workflow
-    monkeypatch.setattr(cli, "execute_workflow", lambda wf: {**real_execute(wf), "success": False})
+    monkeypatch.setattr(cli, "execute_workflow", lambda *args: {**real_execute(*args), "success": False})
 
     assert cli.main(args) == 1
     assert (tmp_path / "out" / "evidence.jsonl").exists()

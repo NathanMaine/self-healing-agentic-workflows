@@ -35,10 +35,10 @@ def nested(depth):
 @pytest.mark.parametrize(
     ("template", "where"),
     [
-        ('{{"id": {}, "steps": [{{"id": "a"}}]}}', "workflow 'id'"),
-        ('{{"name": {}, "steps": [{{"id": "a"}}]}}', "workflow 'name'"),
-        ('{{"steps": [{{"id": {}}}]}}', "step 1 'id'"),
-        ('{{"steps": [{{"id": "a", "name": {}}}]}}', "step 1 'name'"),
+        ('{{"id": {}, "steps": [{{"id": "a", "run": ["echo"]}}]}}', "workflow 'id'"),
+        ('{{"name": {}, "steps": [{{"id": "a", "run": ["echo"]}}]}}', "workflow 'name'"),
+        ('{{"steps": [{{"id": {}, "run": ["echo"]}}]}}', "step 1 'id'"),
+        ('{{"steps": [{{"id": "a", "name": {}, "run": ["echo"]}}]}}', "step 1 'name'"),
     ],
 )
 def test_ids_and_names_are_limited_to_1000_json_characters(tmp_path, capsys, template, where):
@@ -56,7 +56,7 @@ def test_ids_and_names_are_limited_to_1000_json_characters(tmp_path, capsys, tem
 
 def test_the_limit_counts_a_non_ascii_character_once(tmp_path):
     # Written to the run file this is 11,978 characters. The limit is on the text before that escaping.
-    code, _ = run_cli(tmp_path, f'{{"steps": [{{"id": "{chr(0x1F600) * 998}"}}]}}', ".json")
+    code, _ = run_cli(tmp_path, f'{{"steps": [{{"id": "{chr(0x1F600) * 998}", "run": ["echo"]}}]}}', ".json")
 
     assert code == 0
 
@@ -72,7 +72,7 @@ def test_nested_ids_are_rejected_without_a_traceback(tmp_path, capsys, depth):
 
 def test_ids_that_are_identical_in_the_record_are_duplicates(tmp_path, capsys):
     # A surrogate pair and the character it spells are written to the artifacts the same way.
-    content = 'steps:\n  - id: "\\uD83D\\uDE00"\n  - id: "\\U0001F600"\n'
+    content = 'steps:\n  - id: "\\uD83D\\uDE00"\n    run: [echo]\n  - id: "\\U0001F600"\n    run: [echo]\n'
 
     code, out_dir = run_cli(tmp_path, content)
 
@@ -82,7 +82,7 @@ def test_ids_that_are_identical_in_the_record_are_duplicates(tmp_path, capsys):
 def test_alias_expansion_is_rejected_before_it_is_built(tmp_path, capsys):
     levels = ["a0: &a0 [x,x,x,x,x,x,x,x,x,x]"]
     levels += [f"a{i}: &a{i} [{','.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 6)]
-    content = "\n".join([*levels, "name: *a5", "steps: [{id: a}]"]) + "\n"
+    content = "\n".join([*levels, "name: *a5", "steps: [{id: a, run: [echo]}]"]) + "\n"
 
     tracemalloc.start()
     try:
@@ -98,7 +98,7 @@ def test_alias_expansion_is_rejected_before_it_is_built(tmp_path, capsys):
 @pytest.mark.parametrize("suffix", [".yaml", ".json"])
 def test_workflow_is_read_as_utf8_whatever_the_locale(tmp_path, suffix):
     workflow = tmp_path / f"workflow{suffix}"
-    workflow.write_bytes('{"name": "Zo\u00eb caf\u00e9", "steps": [{"id": "d\u00e9ploiement"}]}'.encode())
+    workflow.write_bytes('{"name": "Zo\u00eb caf\u00e9", "steps": [{"id": "d\u00e9ploiement", "run": ["echo"]}]}'.encode())
     script = (
         "import sys\n"
         "sys.path.insert(0, sys.argv[1])\n"

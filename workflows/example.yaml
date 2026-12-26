@@ -1,8 +1,12 @@
-{
-  "id": "demo-workflow",
-  "name": "Stub workflow with retry",
-  "steps": [
-    {"id": "step-1", "name": "Call upstream service"},
-    {"id": "step-2", "name": "Persist result"}
-  ]
-}
+id: demo-workflow
+name: Two local commands
+steps:
+  - id: greet
+    name: Print a greeting
+    run: ["echo", "hello"]
+  - id: check-folder
+    name: Check that the current folder can be listed
+    run: ["ls", "-d", "."]
+    timeout_s: 10
+    max_attempts: 2
+    retry_delay_s: 1

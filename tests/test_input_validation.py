@@ -29,9 +29,9 @@ def run_cli(tmp_path, content, suffix=".yaml"):
         ("steps: !!int ''\n", "not valid YAML"),
         ("steps: !!timestamp abc\n", "not valid YAML"),
         ("steps: " + "[" * 5000, "not valid YAML"),
-        ('steps: [{id: "a\\nb"}, {id: "a\\nb"}]\n', "duplicate step id 'a\\nb'"),
-        ("steps: [{id: a}, {id: a}]\n", "duplicate step id 'a'"),
-        ("steps: [{id: step-2}, {name: unnamed}]\n", "duplicate step id 'step-2'"),
+        ('steps: [{id: "a\\nb", run: [echo]}, {id: "a\\nb", run: [echo]}]\n', "duplicate step id 'a\\nb'"),
+        ("steps: [{id: a, run: [echo]}, {id: a, run: [echo]}]\n", "duplicate step id 'a'"),
+        ("steps: [{id: step-2, run: [echo]}, {name: unnamed, run: [echo]}]\n", "duplicate step id 'step-2'"),
         ("steps: [ {id: a\n", "not valid YAML"),
     ],
 )
@@ -66,7 +66,7 @@ def test_missing_workflow_file_is_reported(tmp_path, capsys):
 
 def test_unusable_output_path_is_reported(tmp_path, capsys):
     workflow = tmp_path / "workflow.yaml"
-    workflow.write_text("steps: [{id: a}]\n", encoding="utf-8")
+    workflow.write_text("steps: [{id: a, run: [echo]}]\n", encoding="utf-8")
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("", encoding="utf-8")
 
@@ -99,8 +99,8 @@ NOT_TEXT = [
     ("{x: 1}", "an object"),
 ]
 FIELDS = [
-    ("id: {}\nsteps: [{{id: a}}]\n", "workflow 'id'"),
-    ("name: {}\nsteps: [{{id: a}}]\n", "workflow 'name'"),
+    ("id: {}\nsteps: [{{id: a, run: [echo]}}]\n", "workflow 'id'"),
+    ("name: {}\nsteps: [{{id: a, run: [echo]}}]\n", "workflow 'name'"),
     ("steps:\n  - id: {}\n", "step 1 'id'"),
     ("steps:\n  - id: a\n    name: {}\n", "step 1 'name'"),
 ]
@@ -149,7 +149,7 @@ def test_the_error_for_a_blank_value_says_to_fill_it_in_or_remove_it(tmp_path, c
 
 
 def test_spaces_in_an_id_or_name_are_kept(tmp_path):
-    code, out_dir = run_cli(tmp_path, 'id: " w "\nname: " W "\nsteps: [{id: " a "}]\n')
+    code, out_dir = run_cli(tmp_path, 'id: " w "\nname: " W "\nsteps: [{id: " a ", run: [echo]}]\n')
 
     assert code == 0
     [run_file] = (out_dir / "runs").glob("*.json")
@@ -160,7 +160,7 @@ def test_spaces_in_an_id_or_name_are_kept(tmp_path):
 def test_quoted_values_are_recorded_as_written(tmp_path):
     content = (
         'id: "0010"\nname: "NO"\n'
-        'steps: [{id: "on"}, {id: "012"}, {id: "1:30"}, {id: "1_000"}, {id: "null"}]\n'
+        'steps: [{id: "on", run: [echo]}, {id: "012", run: [echo]}, {id: "1:30", run: [echo]}, {id: "1_000", run: [echo]}, {id: "null", run: [echo]}]\n'
     )
 
     code, out_dir = run_cli(tmp_path, content)
@@ -174,9 +174,9 @@ def test_quoted_values_are_recorded_as_written(tmp_path):
 
 
 def test_omitted_ids_and_names_get_defaults(tmp_path):
-    code, out_dir = run_cli(tmp_path, "steps: [{id: a}, {name: second}]\n")
+    code, out_dir = run_cli(tmp_path, "steps: [{id: a, run: [echo]}, {name: second, run: [echo]}]\n")
 
     assert code == 0
     [run_file] = (out_dir / "runs").glob("*.json")
     record = json.loads(run_file.read_text(encoding="utf-8"))
-    assert [event["step_id"] for event in record["events"]] == ["a", "a", "step-2"]
+    assert [event["step_id"] for event in record["events"]] == ["a", "step-2"]

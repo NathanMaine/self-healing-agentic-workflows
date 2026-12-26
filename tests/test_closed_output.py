@@ -32,7 +32,7 @@ def recorded(tmp_path):
 
 @pytest.mark.parametrize("unbuffered", [False, True])
 def test_closed_stdout_keeps_the_exit_code_of_a_recorded_run(tmp_path, unbuffered):
-    result = run_with_closed(tmp_path, "steps: [{id: a}]\n", "stdout", unbuffered=unbuffered)
+    result = run_with_closed(tmp_path, "steps: [{id: a, run: [echo]}]\n", "stdout", unbuffered=unbuffered)
 
     assert result.returncode == 0, result.stderr
     assert "Traceback" not in result.stderr
@@ -41,18 +41,18 @@ def test_closed_stdout_keeps_the_exit_code_of_a_recorded_run(tmp_path, unbuffere
 
 
 @pytest.mark.parametrize("unbuffered", [False, True])
-def test_a_warning_that_cannot_be_printed_does_not_stop_the_run(tmp_path, unbuffered):
-    result = run_with_closed(tmp_path, "steps: [{id: a, retries: 3}]\n", "stderr", unbuffered=unbuffered)
+def test_an_error_that_cannot_be_printed_does_not_stop_the_run(tmp_path, unbuffered):
+    result = run_with_closed(tmp_path, "steps: [{id: a, run: ['false']}]\n", "stderr", unbuffered=unbuffered)
 
-    assert result.returncode == 0
+    assert result.returncode == 1
     assert "Run saved to" in result.stdout
     assert recorded(tmp_path) == (1, 1)
 
 
 def test_both_streams_closed_still_exits_with_the_run_status(tmp_path):
-    result = run_with_closed(tmp_path, "steps: [{id: a, retries: 3}]\n", "stdout", "stderr")
+    result = run_with_closed(tmp_path, "steps: [{id: a, run: ['false']}]\n", "stdout", "stderr")
 
-    assert result.returncode == 0
+    assert result.returncode == 1
     assert recorded(tmp_path) == (1, 1)
 
 
@@ -84,14 +84,14 @@ def write_workflow(tmp_path, text):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="closes a descriptor before start")
 @pytest.mark.parametrize("unbuffered", ["", "1"])
-@pytest.mark.parametrize("text, expected", [("steps: [{id: a, retries: 3}]\n", 0), ("steps: []\n", 2)])
+@pytest.mark.parametrize("text, expected", [("steps: [{id: a, run: ['false']}]\n", 1), ("steps: []\n", 2)])
 def test_stderr_closed_from_the_start_and_a_dead_stdout(tmp_path, text, expected, unbuffered):
-    # Python sets sys.stderr to None here, and print(file=None) would write the warning to stdout instead.
+    # Python sets sys.stderr to None here, and print(file=None) would write the error to stdout instead.
     result = cli(tmp_path, *write_workflow(tmp_path, text), closed_at_start=2, dead=("stdout",),
                  env={"PYTHONUNBUFFERED": unbuffered})
 
     assert result.returncode == expected
-    assert (tmp_path / "out").exists() is (expected == 0)
+    assert (tmp_path / "out").exists() is (expected == 1)
 
 
 @pytest.mark.parametrize("unbuffered", ["", "1"])
@@ -109,7 +109,7 @@ def test_a_logged_warning_that_cannot_be_written_keeps_the_exit_code(tmp_path):
         "import errno, fcntl\n"
         "def flock(*args):\n    raise OSError(errno.ENOTSUP, 'no locks')\n"
         "fcntl.flock = flock\n", encoding="utf-8")
-    result = cli(tmp_path, *write_workflow(tmp_path, "steps: [{id: a}]\n"), dead=("stderr",),
+    result = cli(tmp_path, *write_workflow(tmp_path, "steps: [{id: a, run: [echo]}]\n"), dead=("stderr",),
                  env={"PYTHONPATH": os.pathsep.join([str(tmp_path), SRC])})
 
     assert result.returncode == 0
@@ -117,7 +117,7 @@ def test_a_logged_warning_that_cannot_be_written_keeps_the_exit_code(tmp_path):
 
 
 def test_a_path_that_stdout_cannot_encode_is_still_announced(tmp_path):
-    write_workflow(tmp_path, "steps: [{id: a}]\n")
+    write_workflow(tmp_path, "steps: [{id: a, run: [echo]}]\n")
 
     result = cli(tmp_path, "run", "--workflow", "workflow.yaml", "--out", "caf\u00e9",
                  env={"PYTHONIOENCODING": "ascii"})

@@ -47,6 +47,15 @@ def _look(path: Path) -> os.stat_result | None:
         return None
 
 
+def _open_for_append(path: Path, mode: str) -> io.FileIO:
+    try:
+        return path.open(mode, buffering=0)
+    except PermissionError as exc:
+        if mode == "ab":
+            raise
+        raise PermissionError(exc.errno, "cannot be opened for reading and appending", str(path)) from None
+
+
 def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
     """Open and lock the log. Returns the file, whether it is a regular file, and whether it is locked."""
     deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
@@ -54,12 +63,7 @@ def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
         # A regular file is also read, to see how it ends. A pipe opened for both would never wait for its reader.
         before = _look(path)
         mode = "ab" if before and not stat.S_ISREG(before.st_mode) else "a+b"
-        try:
-            log = path.open(mode, buffering=0)
-        except PermissionError as exc:
-            if mode == "ab":
-                raise
-            raise PermissionError(exc.errno, "cannot be opened for reading and appending", str(path)) from None
+        log = _open_for_append(path, mode)
         try:
             opened = os.fstat(log.fileno())
             regular = stat.S_ISREG(opened.st_mode)
@@ -76,6 +80,21 @@ def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
             raise
         log.close()
         time.sleep(0.01)
+
+
+def check_log(out_dir: Path) -> None:
+    """Raise if the log could not be written, before anything is run. Creates the folder and the log if missing."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "evidence.jsonl"
+    if _look(path) is None:
+        path.touch()  # and opened below, because the umask can make new files read-only
+    found = _look(path)
+    if found is None or stat.S_ISREG(found.st_mode):
+        _open_for_append(path, "a+b").close()
+    elif stat.S_ISDIR(found.st_mode):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    elif not os.access(path, os.W_OK):  # opening and closing a pipe would tell its reader that the log has ended
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
 
 
 def _write_all(f: io.FileIO, data: bytes) -> None:
@@ -142,9 +161,11 @@ def _stop_signals_held():
 
 
 def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
-    """Write the run file and its evidence line, or raise and leave no run file.
+    """Write the run file and its evidence line, or raise.
 
-    The line goes too, except where the log cannot be locked: cutting it back could remove another run's line.
+    The run file comes first and is kept if the line fails, even if the log never becomes free: commands have run, and
+    it is the only place their output is stored.
+    A line that failed is cut back, except where the log cannot be locked: that could remove another run's line.
     """
     runs_dir = out_dir / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -158,37 +179,39 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
         "workflow_id": run.get("workflow_id"),
         "success": run.get("success", False),
         "simulated": run.get("simulated", True),
+        "outcome": run.get("outcome"),
         "notes": run.get("notes"),
         "completed_at": run.get("completed_at"),
         "input_sha256": run.get("input_sha256"),
         "run_file_sha256": hashlib.sha256(record).hexdigest(),  # an edited run file no longer matches its line
     }) + "\n").encode("utf-8")
 
+    with _stop_signals_held():
+        try:
+            # Commands and their output can hold secrets, so only the owner may read them.
+            with open(partial_path, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+                f.write(record)
+                f.flush()
+                _sync(f.fileno())
+            partial_path.replace(run_path)
+        except BaseException:  # always re-raised
+            partial_path.unlink(missing_ok=True)
+            raise
+        _sync_folder(runs_dir)
+
     committed = False
     try:
-        # Any wait for another run happens here, before anything is published.
         log, regular, locked = _open_log(evidence_path)
         with log:
             # A pipe can block for as long as its reader likes, so there a request to stop must get through.
             with _stop_signals_held() if regular else nullcontext():
-                try:
-                    with partial_path.open("wb") as f:
-                        f.write(record)
-                        f.flush()
-                        _sync(f.fileno())
-                    partial_path.replace(run_path)
-                    _sync_folder(runs_dir)
-                    _sync_folder(out_dir)  # holds the names of the log and of runs/
-                    _append_line(log, data, locked)
-                    committed = True
-                except BaseException:  # always re-raised
-                    partial_path.unlink(missing_ok=True)
-                    run_path.unlink(missing_ok=True)
-                    raise
+                _sync_folder(out_dir)  # holds the names of the log and of runs/
+                _append_line(log, data, locked)
+                committed = True
     except OSError as exc:
         if not committed:
             raise
-        # Both are already on disk, so a late error from close() must not take back only one of them.
+        # Both are already on disk, so a late error from close() must not make the record look incomplete.
         logging.getLogger(__name__).warning("shaw: warning: closing %s failed: %s", evidence_path, exc)
 
     return run_path, evidence_path
