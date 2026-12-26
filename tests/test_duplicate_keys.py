@@ -16,23 +16,23 @@ def run_cli(tmp_path, content, suffix=".yaml"):
 
 
 @pytest.mark.parametrize(
-    ("content", "suffix", "key"),
+    ("content", "suffix", "error"),
     [
-        ("steps:\n  - id: build\nsteps:\n  - id: deploy\n", ".yaml", "steps"),
-        ("steps:\n  - id: a\n    id: b\n", ".yaml", "id"),
-        ("id: one\nid: two\nsteps: [{id: a}]\n", ".yml", "id"),
-        ('{"steps": [{"id": "build"}], "steps": [{"id": "deploy"}]}', ".json", "steps"),
-        ('{"steps": [{"id": "a", "id": "b"}]}', ".json", "id"),
-        ("<<: {steps: [{id: build}]}\n<<: {steps: [{id: deploy}]}\n", ".yaml", "<<"),
-        ("steps:\n  - <<: {id: a}\n    <<: {id: b}\n", ".yaml", "<<"),
+        ("steps:\n  - id: build\nsteps:\n  - id: deploy\n", ".yaml", "duplicate key 'steps'"),
+        ("steps:\n  - id: a\n    id: b\n", ".yaml", "duplicate key 'id'"),
+        ("id: one\nid: two\nsteps: [{id: a}]\n", ".yml", "duplicate key 'id'"),
+        ('{"steps": [{"id": "build"}], "steps": [{"id": "deploy"}]}', ".json", "duplicate key 'steps'"),
+        ('{"steps": [{"id": "a", "id": "b"}]}', ".json", "duplicate key 'id'"),
+        ("<<: {steps: [{id: build}]}\n<<: {steps: [{id: deploy}]}\n", ".yaml", "YAML merge keys (<<) are not supported"),
+        ("steps:\n  - <<: {id: a}\n    <<: {id: b}\n", ".yaml", "YAML merge keys (<<) are not supported"),
     ],
 )
-def test_duplicate_keys_are_rejected_instead_of_dropping_data(tmp_path, capsys, content, suffix, key):
+def test_duplicate_keys_are_rejected_instead_of_dropping_data(tmp_path, capsys, content, suffix, error):
     code, out_dir = run_cli(tmp_path, content, suffix)
 
     err = capsys.readouterr().err
     assert code == 2
-    assert f"duplicate key '{key}'" in err
+    assert error in err
     assert err.count("\n") == 1
     assert not out_dir.exists()
 

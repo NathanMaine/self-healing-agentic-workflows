@@ -1,0 +1,143 @@
+"""What a workflow file may say about running a command. Nothing here runs one."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
+sys.path.append(str(SRC_ROOT))
+
+from shaw import loader
+from shaw.cli import main
+from shaw.loader import load_workflow
+
+
+def load(tmp_path, content, suffix=".yaml"):
+    path = tmp_path / f"workflow{suffix}"
+    path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    return load_workflow(path)
+
+
+def load_step(tmp_path, fields):
+    return load(tmp_path, f"steps: [{{{fields}}}]\n")["steps"][0]
+
+
+def test_a_full_step_is_kept_as_written(tmp_path):
+    step = load_step(tmp_path, "id: a, run: [python3, -c, '', '$HOME; rm x'], timeout_s: 30, max_attempts: 3, retry_delay_s: 2")
+
+    assert step["run"] == ["python3", "-c", "", "$HOME; rm x"]
+    assert (step["timeout_s"], step["max_attempts"], step["retry_delay_s"]) == (30, 3, 2)
+
+
+@pytest.mark.parametrize("field, low, high", [("timeout_s", 1, 3600), ("max_attempts", 1, 10), ("retry_delay_s", 0, 300)])
+def test_numbers_have_limits(tmp_path, field, low, high):
+    for accepted in (low, high):
+        assert load_step(tmp_path, f"{field}: {accepted}")[field] == accepted
+    for rejected in (low - 1, high + 1):
+        with pytest.raises(ValueError, match=f"step 1 '{field}' must be a whole number from {low} to {high}"):
+            load_step(tmp_path, f"{field}: {rejected}")
+
+
+@pytest.mark.parametrize("field", ["timeout_s", "max_attempts", "retry_delay_s"])
+@pytest.mark.parametrize("value", ["yes", "'3'", "2.5", "2.0", ".inf", ".nan", "null", "[1]", "1e1"])
+def test_only_whole_numbers_are_numbers(tmp_path, field, value):
+    with pytest.raises(ValueError, match=f"step 1 '{field}' must be a whole number"):
+        load_step(tmp_path, f"{field}: {value}")
+
+
+@pytest.mark.parametrize("value", ["echo hi", "null", "7", "{a: b}", "[]"])
+def test_run_must_be_a_list_with_something_in_it(tmp_path, value):
+    with pytest.raises(ValueError, match="step 1 'run' must be a list of strings, such as"):
+        load_step(tmp_path, f"run: {value}")
+
+
+@pytest.mark.parametrize("item, kind", [("8080", "a number"), ("no", "a boolean"), ("2024-01-02", "a date"), ("null", "null"), ("[a]", "a list")])
+def test_every_part_of_run_must_be_text(tmp_path, item, kind):
+    with pytest.raises(ValueError, match=f"step 1 'run' item 2 must be a string, not {kind}"):
+        load_step(tmp_path, f"run: [echo, {item}]")
+
+
+def test_the_command_itself_must_not_be_empty(tmp_path):
+    with pytest.raises(ValueError, match="step 1 'run' item 1 must not be empty"):
+        load_step(tmp_path, "run: ['', hi]")
+
+
+def test_a_nul_character_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="step 1 'run' item 2 contains a NUL character"):
+        load_step(tmp_path, 'run: [echo, "a\\0b"]')
+
+
+def test_long_arguments_are_allowed(tmp_path):
+    assert load_step(tmp_path, f"run: [echo, {'x' * 5000}]")["run"][1] == "x" * 5000
+
+
+@pytest.mark.parametrize("template, where", [
+    ('{"id": %s, "steps": [{}]}', "workflow 'id'"),
+    ('{"name": %s, "steps": [{}]}', "workflow 'name'"),
+    ('{"steps": [{"id": %s}]}', "step 1 'id'"),
+    ('{"steps": [{"name": %s}]}', "step 1 'name'"),
+    ('{"steps": [{"run": ["echo", %s]}]}', "step 1 'run' item 2"),
+])
+@pytest.mark.parametrize("suffix", [".json", ".yaml"])
+def test_half_a_character_is_rejected(tmp_path, template, where, suffix):
+    # A lone surrogate is not text: jq stops reading the whole evidence log at the first one.
+    with pytest.raises(ValueError, match=f"{where} contains half of a surrogate pair"):
+        load(tmp_path, template % '"\\ud800"', suffix)
+
+    pair = load(tmp_path, template % '"\\ud83d\\ude00"', suffix)  # a whole pair is one ordinary character
+    assert "\U0001f600" in json.dumps(pair, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("content", [
+    "steps: [{run: [echo, seen]}]\n!!value steps: [{run: [echo, runs]}]\n",
+    "steps: [{run: [echo, seen]}]\n!!str {=: steps}: [{run: [echo, runs]}]\n",
+    "steps: [{run: [echo, seen], !!value run: [echo, runs]}]\n",
+    "steps:\n  - run: [echo, seen]\n    !!str {=: run}: [echo, runs]\n",
+    "steps: [{id: a, 1: x, 0x1: y}]\n",
+    "steps: [{id: a, yes: x, true: y}]\n",
+])
+def test_value_tag_cannot_repeat_a_key(tmp_path, content):
+    # Otherwise a reader sees one command and another one runs.
+    with pytest.raises(ValueError, match="duplicate key '.+' at line [12]|duplicate key '.+' at line 3"):
+        load(tmp_path, content)
+
+
+def test_a_bad_last_step_rejects_the_file(tmp_path, capsys):
+    path = tmp_path / "workflow.yaml"
+    path.write_text("steps: [{run: [echo, a]}, {run: [echo, b]}, {run: echo c}]\n", encoding="utf-8")
+
+    assert main(["run", "--workflow", str(path), "--out", str(tmp_path / "out")]) == 2
+    assert "step 3 'run' must be a list" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("suffix", [".yaml", ".json"])
+def test_file_and_step_limits(tmp_path, suffix):
+    whole = json.dumps({"steps": [{}] * 100})
+    assert len(load(tmp_path, whole, suffix)["steps"]) == 100
+    with pytest.raises(ValueError, match="has 101 steps; the limit is 100"):
+        load(tmp_path, json.dumps({"steps": [{}] * 101}), suffix)
+
+    limit = 1024 * 1024
+    load(tmp_path, whole + " " * (limit - len(whole)), suffix)
+    with pytest.raises(ValueError, match="larger than 1 MiB"):
+        load(tmp_path, whole + " " * (limit - len(whole) + 1), suffix)
+
+
+def test_the_size_limit_is_checked_before_parsing(tmp_path, monkeypatch):
+    monkeypatch.setattr(loader, "_parse", lambda *args: pytest.fail("parsed"))
+
+    with pytest.raises(ValueError, match="larger than 1 MiB"):
+        load(tmp_path, b"\xff" * (1024 * 1024 + 1))
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/zero"), reason="needs /dev/zero")
+def test_an_endless_input_is_rejected(tmp_path):
+    command = [sys.executable, "-B", "-m", "shaw", "run", "--workflow", "/dev/zero", "--out", str(tmp_path / "out")]
+    done = subprocess.run(command, env={**os.environ, "PYTHONPATH": str(SRC_ROOT)}, capture_output=True, text=True, timeout=20)
+
+    assert done.returncode == 2
+    assert "larger than 1 MiB" in done.stderr

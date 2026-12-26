@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import io
@@ -14,6 +15,10 @@ except ImportError:  # pragma: no cover
 
 # Longest id or name, counted in characters of JSON, quotes included.
 MAX_JSON_LENGTH = 1000
+MAX_FILE_BYTES = 1024 * 1024
+MAX_STEPS = 100
+# Lowest and highest value of each whole number a step can set.
+STEP_NUMBERS = {"timeout_s": (1, 3600), "max_attempts": (1, 10), "retry_delay_s": (0, 300)}
 # How much of an ignored key, and how many of them, a warning repeats.
 MAX_WARNING_KEY_LENGTH = 50
 MAX_WARNING_KEYS = 20
@@ -34,6 +39,10 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _has_surrogate(text: str) -> bool:
+    return any("\ud800" <= ch <= "\udfff" for ch in text)
+
+
 if yaml is not None:
 
     class _UniqueKeyLoader(yaml.SafeLoader):
@@ -50,15 +59,26 @@ if yaml is not None:
                 raise _Rejected(f"YAML aliases are not supported (line {event.start_mark.line + 1})")
             return event
 
-        def compose_mapping_node(self, anchor):
-            node = super().compose_mapping_node(anchor)
-            seen = set()
-            for key, _ in node.value:
-                if isinstance(key, yaml.ScalarNode):
-                    if (key.tag, key.value) in seen:
-                        raise _Rejected(f"duplicate key '{key.value}' at line {key.start_mark.line + 1}")
-                    seen.add((key.tag, key.value))
-            return node
+        def construct_scalar(self, node):
+            value = super().construct_scalar(node)
+            if isinstance(value, str) and _has_surrogate(value):
+                # JSON escapes such as "\ud83d\ude00" are one character. The YAML parser leaves them as two halves.
+                with contextlib.suppress(UnicodeDecodeError):
+                    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+            return value
+
+        def construct_mapping(self, node, deep=False):
+            mapping = super().construct_mapping(node, deep=deep)
+            if len(mapping) < len(node.value):
+                # Compared as read, not as written, because tags and number formats can spell one key in many ways.
+                seen = set()
+                for key_node, _ in node.value:
+                    key = self.construct_object(key_node, deep=True)
+                    if key in seen:
+                        shown = key_node.value if isinstance(key_node, yaml.ScalarNode) else key
+                        raise _Rejected(f"duplicate key '{shown}' at line {key_node.start_mark.line + 1}")
+                    seen.add(key)
+            return mapping
 
         def flatten_mapping(self, node):
             for key, _ in node.value:
@@ -69,7 +89,10 @@ if yaml is not None:
 
 def _read_structured_file(path: Path) -> tuple[Any, str]:
     """Parse the file. Also return the SHA-256 of the bytes that were parsed."""
-    raw = path.read_bytes()  # read once, so that the hash and the parse cannot see different files
+    with path.open("rb") as f:
+        raw = f.read(MAX_FILE_BYTES + 1)  # read once, so that the hash and the parse cannot see different files
+    if len(raw) > MAX_FILE_BYTES:
+        raise ValueError(f"the file is larger than {MAX_FILE_BYTES // 1024 ** 2} MiB")
     text = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read()  # line endings as read_text gives them
     return _parse(text, path), hashlib.sha256(raw).hexdigest()
 
@@ -106,8 +129,7 @@ _KINDS = (
 )
 
 
-def _check_text(value: Any, where: str) -> None:
-    """An id or name is recorded as written, so it has to have been read as text."""
+def _check_string(value: Any, where: str) -> None:
     if not isinstance(value, str):
         kind = next((name for types, name in _KINDS if isinstance(value, types)), "another type")
         if value is None:  # quoting a blank value would only make it empty
@@ -115,10 +137,28 @@ def _check_text(value: Any, where: str) -> None:
         else:
             hint = "" if isinstance(value, (list, dict)) else " (put it in quotes to use it as text)"
         raise ValueError(f"{where} must be a string, not {kind}{hint}")
+    if _has_surrogate(value):
+        raise ValueError(f"{where} contains half of a surrogate pair, which is not a character")
+
+
+def _check_text(value: Any, where: str) -> None:
+    """An id or name is recorded as written, so it has to have been read as text."""
+    _check_string(value, where)
     if not value:
         raise ValueError(f"{where} must not be empty")
     if len(json.dumps(value, ensure_ascii=False)) > MAX_JSON_LENGTH:
         raise ValueError(f"{where} is longer than {MAX_JSON_LENGTH} characters as JSON")
+
+
+def _check_command(run: Any, where: str) -> None:
+    if not isinstance(run, list) or not run:
+        raise ValueError(f'{where} must be a list of strings, such as ["echo", "hello"]')
+    for number, item in enumerate(run, start=1):
+        _check_string(item, f"{where} item {number}")
+        if "\0" in item:
+            raise ValueError(f"{where} item {number} contains a NUL character")
+    if not run[0]:
+        raise ValueError(f"{where} item 1 must not be empty")
 
 
 def _normalize_steps(steps: list[Any]) -> list[dict]:
@@ -131,6 +171,12 @@ def _normalize_steps(steps: list[Any]) -> list[dict]:
         for field in ("id", "name"):
             if field in step:
                 _check_text(step[field], f"step {idx} '{field}'")
+        if "run" in step:
+            _check_command(step["run"], f"step {idx} 'run'")
+        for field, (low, high) in STEP_NUMBERS.items():
+            # type() rather than isinstance(), because True is an int
+            if field in step and not (type(step[field]) is int and low <= step[field] <= high):
+                raise ValueError(f"step {idx} '{field}' must be a whole number from {low} to {high}")
         written = json.dumps(step["id"])  # two ids that are written the same way are one id in the record
         if written in seen:
             raise ValueError(f"duplicate step id '{step['id']}'")
@@ -159,6 +205,8 @@ def load_workflow(path: Path) -> Dict[str, Any]:
         raise ValueError("'steps' must be a list")
     if not steps:
         raise ValueError("Workflow requires at least one step")
+    if len(steps) > MAX_STEPS:
+        raise ValueError(f"the workflow has {len(steps)} steps; the limit is {MAX_STEPS}")
     for key in ("id", "name"):
         if key in data:
             _check_text(data[key], f"workflow '{key}'")
