@@ -21,10 +21,9 @@ _LOCKING_UNSUPPORTED = {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENO
 _SYNC_UNSUPPORTED = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
-def _lock(fd: int, path: Path) -> bool:
+def _lock(fd: int, path: Path, deadline: float) -> bool:
     """Lock the file until it is closed. False if this system cannot lock it."""
     if sys.platform != "win32":
-        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -41,13 +40,42 @@ def _lock(fd: int, path: Path) -> bool:
     return False
 
 
-def _ends_mid_line(path: Path) -> bool:
+def _look(path: Path) -> os.stat_result | None:
     try:
-        with path.open("rb") as f:
-            f.seek(-1, os.SEEK_END)
-            return f.read(1) != b"\n"
-    except PermissionError:  # a write-only log can still be appended to
-        return False
+        return path.stat()
+    except FileNotFoundError:
+        return None
+
+
+def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
+    """Open and lock the log. Returns the file, whether it is a regular file, and whether it is locked."""
+    deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+    while True:
+        # A regular file is also read, to see how it ends. A pipe opened for both would never wait for its reader.
+        before = _look(path)
+        mode = "ab" if before and not stat.S_ISREG(before.st_mode) else "a+b"
+        try:
+            log = path.open(mode, buffering=0)
+        except PermissionError as exc:
+            if mode == "ab":
+                raise
+            raise PermissionError(exc.errno, "cannot be opened for reading and appending", str(path)) from None
+        try:
+            opened = os.fstat(log.fileno())
+            regular = stat.S_ISREG(opened.st_mode)
+            locked = regular and _lock(log.fileno(), path, deadline)
+            # Log rotation may have moved the file since. The line belongs in the one now at this path.
+            # On macOS /dev/stdout never matches the open file, so an unchanged path counts too.
+            now = _look(path)
+            if not regular or (now and any(os.path.samestat(now, seen) for seen in (opened, before) if seen)):
+                return log, regular, locked
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{path} kept being replaced")
+        except BaseException:
+            log.close()
+            raise
+        log.close()
+        time.sleep(0.01)
 
 
 def _write_all(f: io.FileIO, data: bytes) -> None:
@@ -79,15 +107,17 @@ def _sync_folder(path: Path) -> None:
         os.close(fd)
 
 
-def _append_line(f: io.FileIO, path: Path, data: bytes, locked: bool) -> None:
+def _append_line(f: io.FileIO, data: bytes, locked: bool) -> None:
     status = os.fstat(f.fileno())
     if not stat.S_ISREG(status.st_mode):
         _write_all(f, data)  # a pipe or device: nothing to repair, flush, or roll back
         return
     size = status.st_size
     # An earlier run may have died mid-write; do not glue this record onto its fragment.
-    if size and _ends_mid_line(path):
-        data = b"\n" + data
+    if size:
+        f.seek(size - 1)
+        if f.read(1) != b"\n":
+            data = b"\n" + data
     try:
         _write_all(f, data)
         _sync(f.fileno())
@@ -136,10 +166,9 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
 
     committed = False
     try:
-        with evidence_path.open("ab", buffering=0) as log:
-            # Any wait for another run happens here, before anything is published.
-            regular = stat.S_ISREG(os.fstat(log.fileno()).st_mode)
-            locked = regular and _lock(log.fileno(), evidence_path)
+        # Any wait for another run happens here, before anything is published.
+        log, regular, locked = _open_log(evidence_path)
+        with log:
             # A pipe can block for as long as its reader likes, so there a request to stop must get through.
             with _stop_signals_held() if regular else nullcontext():
                 try:
@@ -150,7 +179,7 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
                     partial_path.replace(run_path)
                     _sync_folder(runs_dir)
                     _sync_folder(out_dir)  # holds the names of the log and of runs/
-                    _append_line(log, evidence_path, data, locked)
+                    _append_line(log, data, locked)
                     committed = True
                 except BaseException:  # always re-raised
                     partial_path.unlink(missing_ok=True)

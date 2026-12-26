@@ -86,8 +86,8 @@ def test_a_late_error_from_closing_the_log_keeps_both_artifacts(tmp_path, monkey
                 raise OSError(errno.EDQUOT, "Disk quota exceeded")
 
     def open_log(self, mode="r", *args, **kwargs):
-        if self.name == "evidence.jsonl" and mode == "ab":
-            return LateError(str(self), "ab")
+        if self.name == "evidence.jsonl" and mode.startswith("a"):
+            return LateError(str(self), mode)
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_log)
@@ -317,16 +317,146 @@ def test_writing_leaves_the_signal_mask_as_it_found_it(tmp_path):
 
 
 @posix_only
-def test_write_only_evidence_file_is_still_appended(tmp_path):
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read every file")
+@pytest.mark.parametrize("content", ["", '{"run_id": "whole"}\n', '{"run_id": "torn'])
+def test_a_log_that_cannot_be_read_is_refused(tmp_path, capsys, content):
+    # A torn last line would go unseen, and the new record would be glued onto it.
     (tmp_path / "out").mkdir()
     log = tmp_path / "out" / "evidence.jsonl"
-    log.touch()
+    log.write_text(content, encoding="utf-8")
     log.chmod(0o200)
+
+    assert run_cli(tmp_path) == 2
+
+    log.chmod(0o600)
+    assert "cannot be opened for reading and appending" in capsys.readouterr().err
+    assert log.read_text(encoding="utf-8") == content
+    assert list((tmp_path / "out" / "runs").iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize("replacement", [None, "", '{"run_id": "newer"}\n', '{"run_id": "torn'])
+@pytest.mark.parametrize("content", ["", '{"run_id": "older"}\n'])
+def test_a_log_rotated_during_the_wait_for_the_lock_is_opened_again(tmp_path, monkeypatch, content, replacement):
+    (tmp_path / "out").mkdir()
+    log = tmp_path / "out" / "evidence.jsonl"
+    rotated = tmp_path / "out" / "evidence.jsonl.1"
+    log.write_text(content, encoding="utf-8")
+    real_lock = evidence_module._lock
+
+    def rotate_then_lock(*args):
+        if not rotated.exists():
+            log.rename(rotated)
+            if replacement is not None:
+                log.write_text(replacement, encoding="utf-8")
+        return real_lock(*args)
+
+    monkeypatch.setattr(evidence_module, "_lock", rotate_then_lock)
 
     assert run_cli(tmp_path) == 0
 
-    log.chmod(0o600)
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+    [run_file] = (tmp_path / "out" / "runs").iterdir()
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[:-1] == (replacement or "").splitlines()
+    assert json.loads(lines[-1])["run_id"] == run_file.stem
+    assert rotated.read_text(encoding="utf-8") == content
+
+
+@posix_only
+def test_a_log_rotated_just_before_it_is_opened_still_records(tmp_path, monkeypatch):
+    (tmp_path / "out").mkdir()
+    log = tmp_path / "out" / "evidence.jsonl"
+    log.write_text("older\n", encoding="utf-8")
+    rotated = log.with_name("evidence.jsonl.1")
+    real_stat, real_open = Path.stat, Path.open
+
+    def move_after_the_first_look(self, **kwargs):
+        status = real_stat(self, **kwargs)
+        if self == log and not os.path.exists(rotated):
+            log.rename(rotated)
+        return status
+
+    def another_run_writes_first(self, mode="r", *args, **kwargs):
+        if self == log and mode.startswith("a") and not os.path.exists(log):
+            with real_open(log, "w", encoding="utf-8") as f:
+                f.write("newer\n")
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", move_after_the_first_look)
+    monkeypatch.setattr(Path, "open", another_run_writes_first)
+
+    assert run_cli(tmp_path) == 0
+    first, record = log.read_text(encoding="utf-8").splitlines()
+    assert first == "newer"
+    assert json.loads(record)["success"] is True
+
+
+@posix_only
+def test_a_new_log_that_is_created_read_only_still_records(tmp_path):
+    result = run_cli_in_subprocess(tmp_path, "import os; os.makedirs(sys.argv[3] + '/runs'); os.umask(0o222)")
+
+    assert result.returncode == 0, result.stderr
+
+
+@posix_only
+def test_a_linked_log_whose_target_is_rotated_is_opened_again(tmp_path, monkeypatch):
+    (tmp_path / "out").mkdir()
+    target = tmp_path / "target"
+    target.write_text("older\n", encoding="utf-8")
+    (tmp_path / "out" / "evidence.jsonl").symlink_to(target)
+    real_lock = evidence_module._lock
+    moved = tmp_path / "target.1"
+
+    def rotate_then_lock(*args):
+        if not moved.exists():
+            target.rename(moved)
+        return real_lock(*args)
+
+    monkeypatch.setattr(evidence_module, "_lock", rotate_then_lock)
+
+    assert run_cli(tmp_path) == 0
+    assert moved.read_text(encoding="utf-8") == "older\n"
+    assert json.loads(target.read_text(encoding="utf-8"))["success"] is True
+
+
+@posix_only
+def test_a_log_linked_to_redirected_output_is_recorded(tmp_path):
+    # On macOS, looking at /dev/stdout and at the open file gives two different device numbers.
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text("steps: [{id: a}]\n", encoding="utf-8")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "evidence.jsonl").symlink_to("/dev/stdout")
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from shaw import cli, evidence\n"
+        "evidence.LOCK_TIMEOUT_SECONDS = 1\n"
+        "raise SystemExit(cli.main(['run', '--workflow', sys.argv[2], '--out', sys.argv[3]]))\n"
+    )
+    command = [sys.executable, "-B", "-c", script, str(SRC_ROOT), str(workflow), str(tmp_path / "out")]
+    with (tmp_path / "stdout").open("w+b") as stdout:
+        result = subprocess.run(command, stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=30, check=False)
+
+    assert result.returncode == 0, result.stderr
+
+
+@posix_only
+def test_a_log_that_keeps_being_replaced_times_out(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "out" / "evidence.jsonl"
+    real_lock = evidence_module._lock
+    moves = []
+
+    def rotate_then_lock(*args):
+        moves.append(log.rename(log.with_name(f"old-{len(moves)}")))
+        assert len(moves) < 10_000, "never gave up"
+        return real_lock(*args)
+
+    monkeypatch.setattr(evidence_module, "_lock", rotate_then_lock)
+    monkeypatch.setattr(evidence_module, "LOCK_TIMEOUT_SECONDS", 0.2)
+
+    assert run_cli(tmp_path) == 2
+    assert "kept being replaced" in capsys.readouterr().err
+    assert list((tmp_path / "out" / "runs").iterdir()) == []
 
 
 @posix_only
@@ -342,6 +472,26 @@ def test_evidence_can_be_a_named_pipe(tmp_path):
 
     reader.join(timeout=10)
     assert json.loads(received[0])["success"] is True
+
+
+@posix_only
+def test_a_named_pipe_waits_for_its_reader(tmp_path):
+    (tmp_path / "out").mkdir()
+    pipe = tmp_path / "out" / "evidence.jsonl"
+    os.mkfifo(pipe)
+    received = []
+
+    def read_later():
+        time.sleep(0.5)
+        received.append(pipe.read_bytes())
+
+    reader = threading.Thread(target=read_later, daemon=True)
+    reader.start()
+
+    assert run_cli(tmp_path) == 0
+
+    reader.join(timeout=5)
+    assert received and json.loads(received[0])["success"] is True
 
 
 @posix_only
