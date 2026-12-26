@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import datetime
+import hashlib
+import io
 import json
 from pathlib import Path
 from typing import Any, Dict
@@ -9,7 +12,7 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None
 
-# Longest id or name, counted in characters of JSON. It also keeps nesting at 500 levels or fewer.
+# Longest id or name, counted in characters of JSON, quotes included.
 MAX_JSON_LENGTH = 1000
 # How much of an ignored key, and how many of them, a warning repeats.
 MAX_WARNING_KEY_LENGTH = 50
@@ -64,8 +67,14 @@ if yaml is not None:
             super().flatten_mapping(node)
 
 
-def _read_structured_file(path: Path) -> Dict[str, Any]:
-    text = path.read_text(encoding="utf-8")
+def _read_structured_file(path: Path) -> tuple[Any, str]:
+    """Parse the file. Also return the SHA-256 of the bytes that were parsed."""
+    raw = path.read_bytes()  # read once, so that the hash and the parse cannot see different files
+    text = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read()  # line endings as read_text gives them
+    return _parse(text, path), hashlib.sha256(raw).hexdigest()
+
+
+def _parse(text: str, path: Path) -> Any:
     if path.suffix.lower() in {".yaml", ".yml"} and yaml is not None:
         try:
             return yaml.load(text, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
@@ -85,20 +94,31 @@ def _read_structured_file(path: Path) -> Dict[str, Any]:
         raise ValueError("not valid JSON: nested too deeply") from exc
 
 
-def _json_key(value: Any, where: str) -> str:
-    """Encode an id or name as strict JSON, since it has to survive into the artifacts."""
-    length = 0
-    try:
-        # Measured piece by piece, so that measuring stops at the limit however large the value is.
-        for chunk in json.JSONEncoder(ensure_ascii=False, allow_nan=False).iterencode(value):
-            length += len(chunk)
-            if length > MAX_JSON_LENGTH:
-                break
-        if length <= MAX_JSON_LENGTH:
-            return json.dumps(value, allow_nan=False)  # escaped exactly as the artifacts will be
-    except (TypeError, ValueError, RecursionError) as exc:
-        raise ValueError(f"{where} cannot be stored as JSON") from exc
-    raise ValueError(f"{where} is longer than {MAX_JSON_LENGTH} characters as JSON")
+# What a parser can make of a value, as the error names it. Checked in order: a boolean is also an int.
+_KINDS = (
+    (type(None), "null"),
+    (bool, "a boolean"),
+    ((int, float), "a number"),
+    (datetime.date, "a date"),
+    (bytes, "binary data"),
+    (list, "a list"),
+    (dict, "an object"),
+)
+
+
+def _check_text(value: Any, where: str) -> None:
+    """An id or name is recorded as written, so it has to have been read as text."""
+    if not isinstance(value, str):
+        kind = next((name for types, name in _KINDS if isinstance(value, types)), "another type")
+        if value is None:  # quoting a blank value would only make it empty
+            hint = " (give it a value or remove the key)"
+        else:
+            hint = "" if isinstance(value, (list, dict)) else " (put it in quotes to use it as text)"
+        raise ValueError(f"{where} must be a string, not {kind}{hint}")
+    if not value:
+        raise ValueError(f"{where} must not be empty")
+    if len(json.dumps(value, ensure_ascii=False)) > MAX_JSON_LENGTH:
+        raise ValueError(f"{where} is longer than {MAX_JSON_LENGTH} characters as JSON")
 
 
 def _normalize_steps(steps: list[Any]) -> list[dict]:
@@ -107,12 +127,14 @@ def _normalize_steps(steps: list[Any]) -> list[dict]:
     for idx, step in enumerate(steps, start=1):
         if not isinstance(step, dict):
             raise ValueError(f"step {idx} must be an object")
-        step = {k: v for k, v in step.items() if not (k == "id" and v is None)}
-        step.setdefault("id", f"step-{idx}")
-        key = _json_key(step["id"], f"step {idx} 'id'")
-        if key in seen:
+        step = {"id": f"step-{idx}", **step}
+        for field in ("id", "name"):
+            if field in step:
+                _check_text(step[field], f"step {idx} '{field}'")
+        written = json.dumps(step["id"])  # two ids that are written the same way are one id in the record
+        if written in seen:
             raise ValueError(f"duplicate step id '{step['id']}'")
-        seen.add(key)
+        seen.add(written)
         normalized.append(step)
     return normalized
 
@@ -129,7 +151,7 @@ def _ignored_key_warnings(where: str, data: dict, supported: set[str]) -> list[s
 
 
 def load_workflow(path: Path) -> Dict[str, Any]:
-    data = _read_structured_file(path)
+    data, input_sha256 = _read_structured_file(path)
     if not isinstance(data, dict):
         raise ValueError("Workflow file must contain an object")
     steps = data.get("steps")
@@ -138,7 +160,8 @@ def load_workflow(path: Path) -> Dict[str, Any]:
     if not steps:
         raise ValueError("Workflow requires at least one step")
     for key in ("id", "name"):
-        _json_key(data.get(key), f"workflow '{key}'")
+        if key in data:
+            _check_text(data[key], f"workflow '{key}'")
     normalized = _normalize_steps(steps)
     warnings = _ignored_key_warnings("workflow", data, {"id", "name", "steps"})
     hidden = 0
@@ -151,8 +174,9 @@ def load_workflow(path: Path) -> Dict[str, Any]:
     if hidden:
         warnings.append(f"{hidden} more warnings not shown")
     return {
-        "id": "workflow" if data.get("id") is None else data["id"],
-        "name": "Workflow" if data.get("name") is None else data["name"],
+        "id": data.get("id", "workflow"),
+        "name": data.get("name", "Workflow"),
+        "input_sha256": input_sha256,
         "steps": normalized,
         "warnings": warnings,
     }

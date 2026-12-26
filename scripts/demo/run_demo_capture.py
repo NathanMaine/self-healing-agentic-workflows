@@ -101,7 +101,7 @@ class Workspace:
         self.placeholders: dict[str, str] = {}
 
     def scrub(self, text: str) -> str:
-        """Drop colour codes and local paths, and give run IDs and timestamps stable placeholders."""
+        """Drop colour codes and local paths, and give run IDs, run file hashes and timestamps stable placeholders."""
         text = re.sub(r"\x1b\[[0-9;]*m", "", text)
         for path in (str(self.root.resolve()), str(self.root), str(REPO)):
             text = text.replace(path, ".")
@@ -116,6 +116,7 @@ class Workspace:
 
             return sub
 
+        text = re.sub(r'(?<="run_file_sha256": ")[0-9a-f]{64}', placeholder("f" * 48 + "{:016d}"), text)
         text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}",
                       placeholder("00000000-0000-4000-8000-{:012d}"), text)
         return re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+\+00:00",

@@ -38,6 +38,7 @@ def execute_workflow(workflow: Dict[str, any]) -> Dict[str, any]:
         "run_id": run_id,
         "workflow_id": workflow.get("id"),
         "workflow_name": workflow.get("name"),
+        "input_sha256": workflow.get("input_sha256"),
         "started_at": started_at,
         "completed_at": completed_at,
         "simulated": True,  # no step action is executed; see AUDIT_AND_PLAN.md OD1

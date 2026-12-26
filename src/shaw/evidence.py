@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import io
 import json
 import logging
@@ -104,7 +105,7 @@ def _stop_signals_held():
         return
     before = signal.pthread_sigmask(signal.SIG_BLOCK, ())
     try:
-        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT})
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
@@ -121,13 +122,16 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
     run_path = runs_dir / f"{run['run_id']}.json"
     partial_path = run_path.with_suffix(".json.partial")
     evidence_path = out_dir / "evidence.jsonl"
-    record = json.dumps(run, indent=2)
+    record = json.dumps(run, indent=2).encode("utf-8")
     data = (json.dumps({
         "run_id": run["run_id"],
         "workflow_id": run.get("workflow_id"),
         "success": run.get("success", False),
         "simulated": run.get("simulated", True),
         "notes": run.get("notes"),
+        "completed_at": run.get("completed_at"),
+        "input_sha256": run.get("input_sha256"),
+        "run_file_sha256": hashlib.sha256(record).hexdigest(),  # an edited run file no longer matches its line
     }) + "\n").encode("utf-8")
 
     committed = False
@@ -139,7 +143,7 @@ def write_artifacts(run: dict, out_dir: Path) -> tuple[Path, Path]:
             # A pipe can block for as long as its reader likes, so there a request to stop must get through.
             with _stop_signals_held() if regular else nullcontext():
                 try:
-                    with partial_path.open("w", encoding="utf-8") as f:
+                    with partial_path.open("wb") as f:
                         f.write(record)
                         f.flush()
                         _sync(f.fileno())

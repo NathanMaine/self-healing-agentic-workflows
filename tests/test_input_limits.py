@@ -38,6 +38,7 @@ def nested(depth):
         ('{{"id": {}, "steps": [{{"id": "a"}}]}}', "workflow 'id'"),
         ('{{"name": {}, "steps": [{{"id": "a"}}]}}', "workflow 'name'"),
         ('{{"steps": [{{"id": {}}}]}}', "step 1 'id'"),
+        ('{{"steps": [{{"id": "a", "name": {}}}]}}', "step 1 'name'"),
     ],
 )
 def test_ids_and_names_are_limited_to_1000_json_characters(tmp_path, capsys, template, where):
@@ -53,20 +54,19 @@ def test_ids_and_names_are_limited_to_1000_json_characters(tmp_path, capsys, tem
     assert_rejected(code, out_dir, capsys.readouterr().err, f"{where} is longer than 1000 characters")
 
 
-def test_deepest_id_within_the_limit_is_recorded_and_deeper_ones_are_rejected(tmp_path, capsys):
-    at_limit = tmp_path / "at-limit"
-    at_limit.mkdir()
-    code, out_dir = run_cli(at_limit, f'{{"steps": [{{"id": {nested(500)}}}]}}', ".json")
+def test_the_limit_counts_a_non_ascii_character_once(tmp_path):
+    # Written to the run file this is 11,978 characters. The limit is on the text before that escaping.
+    code, _ = run_cli(tmp_path, f'{{"steps": [{{"id": "{chr(0x1F600) * 998}"}}]}}', ".json")
+
     assert code == 0
-    assert list((out_dir / "runs").glob("*.json"))
-    capsys.readouterr()
 
-    code, out_dir = run_cli(tmp_path, f'{{"steps": [{{"id": {nested(501)}}}]}}', ".json")
-    assert_rejected(code, out_dir, capsys.readouterr().err, "step 1 'id' is longer than 1000 characters")
 
-    # On Python 3.12 this depth used to end in a traceback, exit 1 and no record. Older versions
-    # already refuse it while parsing, so only the outcome is checked, not the wording.
-    code, out_dir = run_cli(tmp_path, f'{{"steps": [{{"id": {nested(990)}}}]}}', ".json")
+# 501 levels is past the old size limit. At 990 Python 3.12 used to end in a traceback, exit 1 and no record.
+@pytest.mark.parametrize("depth", [1, 501, 990])
+def test_nested_ids_are_rejected_without_a_traceback(tmp_path, capsys, depth):
+    code, out_dir = run_cli(tmp_path, f'{{"steps": [{{"id": {nested(depth)}}}]}}', ".json")
+
+    # Older versions refuse the deepest one while parsing, so only the outcome is checked there.
     assert_rejected(code, out_dir, capsys.readouterr().err, "workflow.json: ")
 
 
@@ -116,13 +116,3 @@ def test_workflow_is_read_as_utf8_whatever_the_locale(tmp_path, suffix):
     record = json.loads(run_file.read_text(encoding="utf-8"))
     assert record["workflow_name"] == "Zo\u00eb caf\u00e9"
     assert record["events"][0]["step_id"] == "d\u00e9ploiement"
-
-
-def test_measuring_stops_at_the_limit(tmp_path, capsys):
-    # A date cannot be stored as JSON. It comes after the limit, so it must never be reached.
-    workflow = tmp_path / "workflow.yaml"
-    workflow.write_text(f"name: [{'x' * 2000}, 2026-01-01]\nsteps: [{{id: a}}]\n", encoding="utf-8")
-
-    assert main(["run", "--workflow", str(workflow), "--out", str(tmp_path / "out")]) == 2
-
-    assert "'name' is longer than 1000 characters" in capsys.readouterr().err
