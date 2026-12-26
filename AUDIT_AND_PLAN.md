@@ -400,6 +400,10 @@ One finding was taken from this audit: a run could report success while its evid
 - A write-only `evidence.jsonl` is now refused with exit 2 and nothing is recorded. R6 had kept it working, but `shaw` cannot see whether such a log ends in a half-written line.
 - A log rotated during the wait for the lock is opened again. Before, the line went to the old file or the run failed. If the log keeps being replaced, the run stops with an error after the lock timeout.
 
+- For the same reason, on macOS a log linked to `/dev/stdout` is refused when the output is redirected with `>` or `>>`.
+
+A separate review of the first version found no lost line. It found a 30-second retry on macOS for a log linked to redirected output, a narrow race that ended in a false error, and no test for a pipe without a reader. All were fixed.
+
 ### Residual risk
 
 - If the log is moved after the check and before the line is written, the line stays with the moved file and the run still exits 0.

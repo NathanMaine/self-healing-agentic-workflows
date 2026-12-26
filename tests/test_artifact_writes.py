@@ -363,6 +363,84 @@ def test_a_log_rotated_during_the_wait_for_the_lock_is_opened_again(tmp_path, mo
 
 
 @posix_only
+def test_a_log_rotated_just_before_it_is_opened_still_records(tmp_path, monkeypatch):
+    (tmp_path / "out").mkdir()
+    log = tmp_path / "out" / "evidence.jsonl"
+    log.write_text("older\n", encoding="utf-8")
+    rotated = log.with_name("evidence.jsonl.1")
+    real_stat, real_open = Path.stat, Path.open
+
+    def move_after_the_first_look(self, **kwargs):
+        status = real_stat(self, **kwargs)
+        if self == log and not os.path.exists(rotated):
+            log.rename(rotated)
+        return status
+
+    def another_run_writes_first(self, mode="r", *args, **kwargs):
+        if self == log and mode.startswith("a") and not os.path.exists(log):
+            with real_open(log, "w", encoding="utf-8") as f:
+                f.write("newer\n")
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", move_after_the_first_look)
+    monkeypatch.setattr(Path, "open", another_run_writes_first)
+
+    assert run_cli(tmp_path) == 0
+    first, record = log.read_text(encoding="utf-8").splitlines()
+    assert first == "newer"
+    assert json.loads(record)["success"] is True
+
+
+@posix_only
+def test_a_new_log_that_is_created_read_only_still_records(tmp_path):
+    result = run_cli_in_subprocess(tmp_path, "import os; os.makedirs(sys.argv[3] + '/runs'); os.umask(0o222)")
+
+    assert result.returncode == 0, result.stderr
+
+
+@posix_only
+def test_a_linked_log_whose_target_is_rotated_is_opened_again(tmp_path, monkeypatch):
+    (tmp_path / "out").mkdir()
+    target = tmp_path / "target"
+    target.write_text("older\n", encoding="utf-8")
+    (tmp_path / "out" / "evidence.jsonl").symlink_to(target)
+    real_lock = evidence_module._lock
+    moved = tmp_path / "target.1"
+
+    def rotate_then_lock(*args):
+        if not moved.exists():
+            target.rename(moved)
+        return real_lock(*args)
+
+    monkeypatch.setattr(evidence_module, "_lock", rotate_then_lock)
+
+    assert run_cli(tmp_path) == 0
+    assert moved.read_text(encoding="utf-8") == "older\n"
+    assert json.loads(target.read_text(encoding="utf-8"))["success"] is True
+
+
+@posix_only
+def test_a_log_linked_to_redirected_output_is_recorded(tmp_path):
+    # On macOS, looking at /dev/stdout and at the open file gives two different device numbers.
+    workflow = tmp_path / "workflow.yaml"
+    workflow.write_text("steps: [{id: a}]\n", encoding="utf-8")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "evidence.jsonl").symlink_to("/dev/stdout")
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from shaw import cli, evidence\n"
+        "evidence.LOCK_TIMEOUT_SECONDS = 1\n"
+        "raise SystemExit(cli.main(['run', '--workflow', sys.argv[2], '--out', sys.argv[3]]))\n"
+    )
+    command = [sys.executable, "-B", "-c", script, str(SRC_ROOT), str(workflow), str(tmp_path / "out")]
+    with (tmp_path / "stdout").open("w+b") as stdout:
+        result = subprocess.run(command, stdout=stdout, stderr=subprocess.PIPE, text=True, timeout=30, check=False)
+
+    assert result.returncode == 0, result.stderr
+
+
+@posix_only
 def test_a_log_that_keeps_being_replaced_times_out(tmp_path, monkeypatch, capsys):
     log = tmp_path / "out" / "evidence.jsonl"
     real_lock = evidence_module._lock
@@ -394,6 +472,26 @@ def test_evidence_can_be_a_named_pipe(tmp_path):
 
     reader.join(timeout=10)
     assert json.loads(received[0])["success"] is True
+
+
+@posix_only
+def test_a_named_pipe_waits_for_its_reader(tmp_path):
+    (tmp_path / "out").mkdir()
+    pipe = tmp_path / "out" / "evidence.jsonl"
+    os.mkfifo(pipe)
+    received = []
+
+    def read_later():
+        time.sleep(0.5)
+        received.append(pipe.read_bytes())
+
+    reader = threading.Thread(target=read_later, daemon=True)
+    reader.start()
+
+    assert run_cli(tmp_path) == 0
+
+    reader.join(timeout=5)
+    assert received and json.loads(received[0])["success"] is True
 
 
 @posix_only

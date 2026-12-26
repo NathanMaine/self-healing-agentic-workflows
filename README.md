@@ -250,7 +250,7 @@ differ between runs.
 - File locking and rollback of a failed append apply on POSIX systems. Windows has neither and has not been tested.
 - `evidence.jsonl` must be readable as well as writable, so that a half-written last line can be seen. A write-only log
   ends in an error and exit `2`.
-- If the log is moved while a line is being written, the line stays with the moved file.
+- If the log is moved after it is locked and before its line is written, the line stays with the moved file.
 - `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` wait until both files are written, except when the log is a pipe or
   device. A forced kill (`SIGKILL`) or a power failure between the two can still leave a run file with no evidence line,
   and nothing reports it. Windows holds no signals.

@@ -40,11 +40,11 @@ def _lock(fd: int, path: Path, deadline: float) -> bool:
     return False
 
 
-def _still_at(path: Path, status: os.stat_result) -> bool:
+def _look(path: Path) -> os.stat_result | None:
     try:
-        return os.path.samestat(os.stat(path), status)
+        return path.stat()
     except FileNotFoundError:
-        return False
+        return None
 
 
 def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
@@ -52,7 +52,8 @@ def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
     deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
     while True:
         # A regular file is also read, to see how it ends. A pipe opened for both would never wait for its reader.
-        mode = "ab" if path.exists() and not path.is_file() else "a+b"
+        before = _look(path)
+        mode = "ab" if before and not stat.S_ISREG(before.st_mode) else "a+b"
         try:
             log = path.open(mode, buffering=0)
         except PermissionError as exc:
@@ -60,11 +61,13 @@ def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
                 raise
             raise PermissionError(exc.errno, "cannot be opened for reading and appending", str(path)) from None
         try:
-            status = os.fstat(log.fileno())
-            regular = stat.S_ISREG(status.st_mode)
+            opened = os.fstat(log.fileno())
+            regular = stat.S_ISREG(opened.st_mode)
             locked = regular and _lock(log.fileno(), path, deadline)
-            # Log rotation may have moved the file during the wait. The line belongs in the one now at this path.
-            if not regular or _still_at(path, status):
+            # Log rotation may have moved the file since. The line belongs in the one now at this path.
+            # On macOS /dev/stdout never matches the open file, so an unchanged path counts too.
+            now = _look(path)
+            if not regular or (now and any(os.path.samestat(now, seen) for seen in (opened, before) if seen)):
                 return log, regular, locked
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"{path} kept being replaced")
@@ -72,6 +75,7 @@ def _open_log(path: Path) -> tuple[io.FileIO, bool, bool]:
             log.close()
             raise
         log.close()
+        time.sleep(0.01)
 
 
 def _write_all(f: io.FileIO, data: bytes) -> None:
