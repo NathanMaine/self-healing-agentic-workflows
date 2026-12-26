@@ -1,0 +1,59 @@
+"""One file per run that says what was about to happen before it happens.
+
+The run file and evidence line are written at the end, so a run cut short would leave no trace of what it did. A
+journal that does not end in a "run_finished" entry belongs to a run whose record is incomplete.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .evidence import _sync, _sync_folder, _write_all
+
+
+class Journal:
+    def __init__(self, run_id: str, file: io.FileIO) -> None:
+        self.run_id = run_id
+        self._file = file
+        self._failed = False
+
+    @classmethod
+    def create(cls, out_dir: Path, run_id: str) -> Journal:
+        """Make a new journal, readable by its owner only because it holds command arguments."""
+        runs_dir = out_dir / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        path = runs_dir / f"{run_id}.journal.jsonl"
+        file = open(path, "xb", buffering=0, opener=lambda name, flags: os.open(name, flags, 0o600))
+        try:
+            _sync_folder(runs_dir)
+            _sync_folder(out_dir)
+        except BaseException:
+            file.close()
+            path.unlink(missing_ok=True)
+            raise
+        return cls(run_id, file)
+
+    def append(self, entry: dict) -> None:
+        """Add an entry with the current time, and return once it is flushed. If that fails, no entry can follow."""
+        if self._file.closed:
+            raise OSError("the journal is closed")
+        if self._failed:
+            raise OSError("the journal is incomplete because an earlier entry could not be written")
+        line = json.dumps({"at": datetime.now(timezone.utc).isoformat(), **entry}).encode("utf-8") + b"\n"
+        size = os.fstat(self._file.fileno()).st_size
+        self._failed = True  # until it is known to have worked, so that no interruption can slip past
+        try:
+            _write_all(self._file, line)
+            _sync(self._file.fileno())
+        except BaseException:
+            with contextlib.suppress(OSError):
+                self._file.truncate(size)
+            raise
+        self._failed = False
+
+    def close(self) -> None:
+        self._file.close()
