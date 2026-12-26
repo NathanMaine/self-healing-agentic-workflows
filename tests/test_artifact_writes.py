@@ -86,8 +86,8 @@ def test_a_late_error_from_closing_the_log_keeps_both_artifacts(tmp_path, monkey
                 raise OSError(errno.EDQUOT, "Disk quota exceeded")
 
     def open_log(self, mode="r", *args, **kwargs):
-        if self.name == "evidence.jsonl" and mode == "ab":
-            return LateError(str(self), "ab")
+        if self.name == "evidence.jsonl" and mode.startswith("a"):
+            return LateError(str(self), mode)
         return real_open(self, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_log)
@@ -317,16 +317,68 @@ def test_writing_leaves_the_signal_mask_as_it_found_it(tmp_path):
 
 
 @posix_only
-def test_write_only_evidence_file_is_still_appended(tmp_path):
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read every file")
+@pytest.mark.parametrize("content", ["", '{"run_id": "whole"}\n', '{"run_id": "torn'])
+def test_a_log_that_cannot_be_read_is_refused(tmp_path, capsys, content):
+    # A torn last line would go unseen, and the new record would be glued onto it.
     (tmp_path / "out").mkdir()
     log = tmp_path / "out" / "evidence.jsonl"
-    log.touch()
+    log.write_text(content, encoding="utf-8")
     log.chmod(0o200)
+
+    assert run_cli(tmp_path) == 2
+
+    log.chmod(0o600)
+    assert "cannot be opened for reading and appending" in capsys.readouterr().err
+    assert log.read_text(encoding="utf-8") == content
+    assert list((tmp_path / "out" / "runs").iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize("replacement", [None, "", '{"run_id": "newer"}\n', '{"run_id": "torn'])
+@pytest.mark.parametrize("content", ["", '{"run_id": "older"}\n'])
+def test_a_log_rotated_during_the_wait_for_the_lock_is_opened_again(tmp_path, monkeypatch, content, replacement):
+    (tmp_path / "out").mkdir()
+    log = tmp_path / "out" / "evidence.jsonl"
+    rotated = tmp_path / "out" / "evidence.jsonl.1"
+    log.write_text(content, encoding="utf-8")
+    real_lock = evidence_module._lock
+
+    def rotate_then_lock(*args):
+        if not rotated.exists():
+            log.rename(rotated)
+            if replacement is not None:
+                log.write_text(replacement, encoding="utf-8")
+        return real_lock(*args)
+
+    monkeypatch.setattr(evidence_module, "_lock", rotate_then_lock)
 
     assert run_cli(tmp_path) == 0
 
-    log.chmod(0o600)
-    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+    [run_file] = (tmp_path / "out" / "runs").iterdir()
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert lines[:-1] == (replacement or "").splitlines()
+    assert json.loads(lines[-1])["run_id"] == run_file.stem
+    assert rotated.read_text(encoding="utf-8") == content
+
+
+@posix_only
+def test_a_log_that_keeps_being_replaced_times_out(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "out" / "evidence.jsonl"
+    real_lock = evidence_module._lock
+    moves = []
+
+    def rotate_then_lock(*args):
+        moves.append(log.rename(log.with_name(f"old-{len(moves)}")))
+        assert len(moves) < 10_000, "never gave up"
+        return real_lock(*args)
+
+    monkeypatch.setattr(evidence_module, "_lock", rotate_then_lock)
+    monkeypatch.setattr(evidence_module, "LOCK_TIMEOUT_SECONDS", 0.2)
+
+    assert run_cli(tmp_path) == 2
+    assert "kept being replaced" in capsys.readouterr().err
+    assert list((tmp_path / "out" / "runs").iterdir()) == []
 
 
 @posix_only

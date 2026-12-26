@@ -105,6 +105,7 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F34 | P1 | COMPLETED (R18) | Audit record | `runner.py`, `evidence.py` | Workflows that differ in everything but their ids produced the same record, the evidence line had no time, and an edited run file could not be told from the original. | Record the SHA-256 of the input and of the run file, and the completion time. | `tests/test_run_record.py`. |
 | F35 | P1 | COMPLETED (R19) | Silent data corruption | `loader.py` `_normalize_steps`, `load_workflow` | YAML typing rewrote ids and names with exit 0: `on` became `true`, `NO` became `false`, `012` became `10`, and `null` was replaced by a default. | Require non-empty strings. | `tests/test_input_validation.py`. |
 | F36 | P3 | COMPLETED (R20) | Left by R16 | `evidence.py` `_stop_signals_held`, `README.md` | `SIGQUIT` was not held, the lifecycle diagram still showed publishing before locking, and the sync wording overstated macOS. | Hold `SIGQUIT`; correct the diagram and wording. | `tests/test_artifact_writes.py`; README read against the code. |
+| F37 | P2 | COMPLETED (R21) | Lost evidence | `evidence.py` `_open_log`, `_append_line` | A run could exit 0 with its line lost: glued onto a torn line in a write-only log, or written to a log that was rotated during the wait for the lock. | Open the log for reading too, check how it ends through the same file, and open it again if the path names another file once locked. | `tests/test_artifact_writes.py`. |
 
 ## 4. Selected Single-Run Remediation Batch
 
@@ -151,6 +152,10 @@ Run 7 (from a third separate audit, of `bd7a647`):
 18. **R18:** Tie each record to its input and run file (F34).
 19. **R19:** Require ids and names to be non-empty strings (F35, which also closes F20).
 20. **R20:** Hold `SIGQUIT` and correct the diagram and sync wording (F36).
+
+Run 8 (from a fourth separate audit, of `f578aa5`):
+
+21. **R21:** Do not report success for an evidence line that is unreadable or in another file (F37).
 
 ## 5. Deferred Backlog and Open Product Questions
 
@@ -384,5 +389,18 @@ The new `SIGQUIT` tests first ran the default action, which made macOS file a cr
 - The 1,000-character limit is measured before non-ASCII characters are escaped.
 - The number of steps and the file size are not limited. A file of very small steps is written at about 40 times its size.
 - A forced kill or power failure between the two writes can still leave a run file with no line, and nothing detects it.
-- Other findings of the same audit are not addressed: lost evidence lines in unusual conditions, the `!!value` duplicate-key bypass, gaps in the tests and the leak scan, and thin CI.
+- Other findings of the same audit are not addressed: lost evidence lines in unusual conditions (since fixed by R21), the `!!value` duplicate-key bypass, gaps in the tests and the leak scan, and thin CI.
 
+## 14. Run 8: Fourth Audit Follow-up
+
+One finding was taken from this audit: a run could report success while its evidence line was unreadable or in a rotated log (F37).
+
+### Behavior changes to accept or reject
+
+- A write-only `evidence.jsonl` is now refused with exit 2 and nothing is recorded. R6 had kept it working, but `shaw` cannot see whether such a log ends in a half-written line.
+- A log rotated during the wait for the lock is opened again. Before, the line went to the old file or the run failed. If the log keeps being replaced, the run stops with an error after the lock timeout.
+
+### Residual risk
+
+- If the log is moved after the check and before the line is written, the line stays with the moved file and the run still exits 0.
+- The demo media were not recorded again, so the test count in them is the earlier one.
