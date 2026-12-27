@@ -6,7 +6,8 @@ and escalate when automation should stop.
 Today the repository is `shaw`, a small Python CLI that covers the first part of that idea: it runs the commands in a
 workflow file, tries a failing step again, stops when that does not help, and writes a record you can audit.
 
-> **`shaw` runs real commands, with your permissions.** Only run workflow files you trust. Escalation is not built yet.
+> **`shaw` runs real commands, with your permissions.** Only run workflow files you trust.
+> `[PARTIAL]` Failure detection, retries and stopping are built. Fallback steps and escalation to a person are not.
 > Research prototype: see [DISCLAIMER.md](DISCLAIMER.md).
 
 ![A step fails until its input arrives, then the run recovers](docs/demo/gifs/02-self-healing-run.gif)
@@ -26,7 +27,8 @@ A good run means all of the following:
 |------|-----------|
 | Running steps | Each step is a program and its arguments, run in order without a shell. The run stops at the first step that fails for good; later steps are recorded as skipped. |
 | Retries | A step may be tried up to 10 times with a wait in between. A command that cannot be started is not tried again. |
-| Time limit | A command that takes too long is stopped, together with the processes it started. |
+| Time limits | A command that takes too long is stopped, together with the processes it started. The whole run has a limit too. |
+| Stopping | Ctrl-C and the other stop signals end the running command, and the run is still recorded. |
 | Checks first | The whole file is checked and the output folder is tried before the first command. A mistake in the last step means that nothing runs. |
 | Unclear input | Repeated keys, duplicate ids, unsupported keys, YAML aliases, invisible line breaks and numbers such as `010` (8 in YAML) are rejected. |
 | Journal | An entry is flushed to disk before and after every attempt, so a run that is cut short still shows what it did. |
@@ -42,11 +44,13 @@ flowchart LR
         direction LR
         cli["cli.py<br/>arguments, exit codes"]
         loader["loader.py<br/>parse and validate"]
-        runner["runner.py<br/>order, retries, stopping"]
+        stopping["stopping.py<br/>stop signals"]
+        runner["runner.py<br/>order, retries, limits"]
         process["process.py<br/>run one command"]
         journal["journal.py<br/>record as it happens"]
         evidence["evidence.py<br/>final record"]
         cli --> loader --> runner --> process
+        cli --> stopping -->|asks to stop| runner
         runner --> journal
         runner --> evidence
     end
@@ -85,7 +89,7 @@ sequenceDiagram
         loop each attempt of each step
             shaw->>Disk: journal: attempt started
             shaw->>Command: run, with a time limit
-            Command-->>shaw: exit code
+            Command-->>shaw: exit code, or killed on a stop signal
             shaw->>Disk: journal: attempt finished
         end
         shaw->>Disk: run file, then evidence line
@@ -93,7 +97,7 @@ sequenceDiagram
         alt a record could not be written
             shaw-->>User: error, exit 3
         else complete
-            shaw-->>User: exit 0 if every step succeeded, else 1
+            shaw-->>User: exit 0 if every step succeeded, 1 if one failed, 128 + signal if stopped
         end
     end
 ```
@@ -107,7 +111,8 @@ stateDiagram-v2
     Running --> Failed: other exit code, or too slow
     Failed --> Running: attempts left, after the delay
     Failed --> Stopped: no attempts left
-    Running --> Stopped: could not be started
+    Running --> Stopped: could not be started, stop signal, or run limit
+    Failed --> Stopped: stop signal or run limit during the delay
     Succeeded --> [*]: next step
     Stopped --> [*]: later steps are skipped
 ```
@@ -214,7 +219,7 @@ attempts differ between recordings.
 - Retrying is safe only if the command can be run twice. `shaw` undoes nothing.
 - A command can escape the clean-up by starting its own session.
 - The journal and the run file hold the command arguments, and the run file holds output of failed attempts. Both can
-  contain secrets. They are readable by their owner only.
+  contain secrets. They are readable by their owner only. Pass secrets in environment variables, not as arguments.
 - The records are not protected from the commands themselves, which run as you and can edit or delete them. Swapping the
   log for a pipe or device, or removing the journal, is noticed; careful tampering is not.
 - Running commands is refused on Windows.

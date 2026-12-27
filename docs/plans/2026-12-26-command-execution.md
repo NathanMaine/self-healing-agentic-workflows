@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax.
 
-**Status:** approved. Written against `f578aa5`; the first step, F-02, was merged as `483a769` (#10).
+**Status:** Tasks 1 to 6 are built on branch `feat/run-commands`, which is not pushed or merged. Written against `f578aa5`; the first step, F-02, was merged as `483a769` (#10).
 
 **Goal:** `shaw run` executes each step's command, detects failure, retries within a declared budget, stops when the budget is spent, and records what happened.
 
@@ -14,7 +14,7 @@
 
 Tests are given as names and pass conditions. There is no implementation code in this plan.
 
-## Decisions to confirm
+## Decisions (confirmed as proposed)
 
 | # | Decision | Proposed |
 |---|---|---|
@@ -136,7 +136,7 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 **Behaviour:** new session per command. On timeout or stop: `SIGTERM` to the group, 5 seconds, then `SIGKILL`. Read output while waiting and keep the last 4096 bytes of each stream. After exit, reap the command, kill the group, and wait at most 1 second more for output. "No such process" is normal here; a permission error is reported in `error`, not hidden. On any exception, including `KeyboardInterrupt`, kill the group before re-raising.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `test_exit_code_and_signal_are_reported`
   - `test_missing_or_non_executable_command_is_not_started`
   - `test_arguments_are_not_interpreted_by_a_shell`: `$HOME; rm x` arrives as typed
@@ -147,7 +147,7 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
   - `test_stop_request_ends_the_command`
   - `test_killing_a_finished_group_raises_nothing`
   - `test_an_exception_while_waiting_kills_the_group`
-- [ ] Run them, confirm they fail, implement, confirm they pass, commit.
+- [x] Run them, confirm they fail, implement, confirm they pass, commit.
 
 ### Task 2: The journal
 
@@ -157,12 +157,12 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 **Entries:** `run_started`, `attempt_started` (with `argv`), `attempt_finished` (status, exit code, signal, duration), `run_finished`.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `test_each_entry_is_flushed_before_append_returns`
   - `test_the_new_file_name_is_flushed_on_create`
   - `test_journal_is_owner_only`
   - `test_write_failure_raises`
-- [ ] Run, fail, implement, pass, commit.
+- [x] Run, fail, implement, pass, commit.
 
 ### Task 3: Validate the new contract
 
@@ -170,8 +170,8 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 **Behaviour:** check `run`, `timeout_s`, `max_attempts`, `retry_delay_s` when present; add the two limits; close two existing holes that matter once files run commands: a `!!value` tag that gets a repeated key through (a reader sees one command and another runs), and lone surrogates.
 
-- [ ] Write failing tests: one rejection per rule in the contract table, `test_value_tag_cannot_repeat_a_key`, `test_file_and_step_limits`.
-- [ ] Run, fail, implement, pass, commit. The simulation still works at this point.
+- [x] Write failing tests: one rejection per rule in the contract table, `test_value_tag_cannot_repeat_a_key`, `test_file_and_step_limits`.
+- [x] Run, fail, implement, pass, commit. The simulation still works at this point.
 
 ### Task 4: Switch to real execution
 
@@ -189,7 +189,7 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 **Record, `schema_version: 2`:** adds `outcome` (`succeeded`, `failed`, `interrupted`); `simulated` is always `false`; each event has `step_id`, `step_name`, `attempt`, `status` (`success`, `failure`, `skipped`), `reason` (`exit`, `timeout`, `interrupted`, `not_started`, `time_limit`), `exit_code`, `signal`, `duration_ms`, `argv`, and output tails on failures. `notes` says why the run stopped, for example `step 'load' failed after 3 attempts`: this is the escalation record. The evidence line gains `outcome`.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `test_successful_workflow_exits_0_with_real_events`
   - `test_failing_step_exits_1_and_later_steps_are_skipped`
   - `test_flaky_step_records_two_real_attempts`
@@ -204,7 +204,7 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
   - `test_commands_run_in_the_invocation_folder`
   - `test_output_and_argv_stay_out_of_the_evidence_log`
   - `test_run_is_refused_on_windows`
-- [ ] Run, fail, implement, pass. Run the whole suite. Commit.
+- [x] Run, fail, implement, pass. Run the whole suite. Commit.
 
 ### Task 5: Stopping and time limit
 
@@ -212,7 +212,7 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 **Behaviour:** the first stop signal sets a flag: the command's group is killed, the attempt is journaled as interrupted, the record is written, exit is 128 + signal. A second signal stops `shaw` at once, killing the command's group first, except during the final flush to a regular log, where it waits. A signal that was ignored when `shaw` started stays ignored. `--max-seconds` (default 3600) caps the whole run, including retry waits; `execute_workflow` gains `max_seconds: float`. Any unexpected error exits 2 before the first command and 3 after it, never 1.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - `test_each_stop_signal_kills_the_command_and_records_the_run` (four signals)
   - `test_second_signal_stops_a_wait_for_the_lock`
   - `test_second_signal_stops_a_blocked_pipe_log`
@@ -221,20 +221,20 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
   - `test_run_time_limit_stops_the_run`
   - `test_sigkill_of_shaw_leaves_a_started_entry`
   - `test_unexpected_error_never_exits_1`
-- [ ] Run, fail, implement, pass, commit.
+- [x] Run, fail, implement, pass, commit.
 
 ### Task 6: Documents and demo
 
 **Files:** `README.md`, `AUDIT_AND_PLAN.md` (close OD1 and OD3), `scripts/demo/run_demo_capture.py`, `scripts/demo/harness.html`, `docs/demo/`, `tests/test_demo_capture.py`
 
-- [ ] README states: a workflow file runs with your permissions, so treat it like a script; keep secrets in environment variables, since arguments and failure output are recorded; retries are not healing, and fallbacks are not built.
-- [ ] Demo commands are local and harmless; nothing uses the network.
-- [ ] Re-record, run the leak scan, commit.
+- [x] README states: a workflow file runs with your permissions, so treat it like a script; keep secrets in environment variables, since arguments and failure output are recorded; retries are not healing, and fallbacks are not built.
+- [x] Demo commands are local and harmless; nothing uses the network.
+- [x] Re-record, run the leak scan, commit.
 
 ## Before the pull request
 
-- [ ] Full suite on macOS (3.10, 3.12, 3.13) and Linux (3.11, non-root). No process left running.
-- [ ] Live smoke: success, failure, timeout, Ctrl-C, `SIGKILL` mid-step.
+- [x] Full suite on macOS (3.10, 3.12, 3.13) and Linux (3.11, non-root). No process left running.
+- [x] Live smoke: success, failure, timeout, Ctrl-C, `SIGKILL` mid-step.
 - [ ] Independent review of the diff, aimed at process handling and record integrity.
 - [ ] Push and pull request only on explicit approval.
 

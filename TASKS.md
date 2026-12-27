@@ -1,6 +1,6 @@
 # TASKS
 
-- Define workflow YAML
-- Implement executor
-- Add validators
-- Log recovery actions
+- [x] Define workflow YAML
+- [x] Implement executor
+- [ ] Add validators `[PARTIAL]`: the workflow file is checked, step results are not beyond the exit code
+- [x] Log recovery actions

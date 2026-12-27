@@ -1,6 +1,8 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`. Run 7 baseline: `bd7a647` on `main`.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`. Run 7 baseline: `bd7a647` on `main`. Run 8 baseline: `f578aa5` on `main`. Run 9: branch `feat/run-commands` from `483a769`, not merged.
+
+Sections 1 to 14 describe the state at the time of each run. Section 15 is the current one.
 
 ## 1. Platform Intent and Definition of Good and Successful Completion
 
@@ -77,7 +79,7 @@ Line numbers refer to `5c950d4` for F01-F09, F11-F14, F16 and F17, to `f9fe142` 
 | F06 | P1 | COMPLETED (R3) | Half-wired recovery log | `runner.py:19-30` | Per-attempt `detail` is built into `attempts` and then discarded (TASKS.md "Log recovery actions" unmet). The discarded text also labels first-try successes "recovered". | Put a correct `detail` on each event. | Event content test. |
 | F07 | P1 | COMPLETED (R4) | Silent no-op | `loader.py:27-31`, `runner.py:16-17` | Keys such as `command` or `retries` are ignored without notice. `{command: "false", retries: 0}` is reported as recovered and successful. | Warn on stderr with the ignored key names. | CLI test on stderr. |
 | F08 | P2 | COMPLETED (R4) | Latent silent failure | `runner.py:41`, `cli.py:32` | `success` is hard-coded and exit code is always 0, so a failed run would look successful once real failures exist. | Derive `success` from final step outcomes; exit 1 when false. | CLI exit code test. |
-| F09 | P1 | OPEN DECISION (OD1) | Product gap | `runner.py:15-31` | No step execution, failure detection, retry policy, fallback, or escalation (`SPEC.md:3`, `PLAN.md` phases 2 and 3). | Needs a step action contract first. | Not mutated in this run. |
+| F09 | P1 | PARTIAL (Run 9: execution, detection and retries built; fallback and escalation open, OD2) | Product gap | `runner.py:15-31` | No step execution, failure detection, retry policy, fallback, or escalation (`SPEC.md:3`, `PLAN.md` phases 2 and 3). | Needs a step action contract first. | Not mutated in this run. |
 | F10 | P1 (was P2) | COMPLETED (R6) | Silent evidence loss | `evidence.py:7-24` | A torn evidence write (reproduced with a file size limit) leaves no newline, so the next successful run exits 0 with an unreadable record. A failed append also leaves a run file claiming success with no evidence line, and a failed run file write leaves a partial file. Raised to P1 because a later, successful run loses its evidence silently. | Newline guard under a file lock; temp file plus rename; remove the run file if the append fails. | Fault-injection and concurrency tests. |
 | F11 | P2 | COMPLETED (R2-R4) | Verification blind spot | `tests/test_shaw_cli.py:11-20` | The only test asserts file existence; no content or failure-path coverage. | Content and failure tests with each fix. | New tests. |
 | F12 | P2 | DEFERRED | CI coverage | `.github/workflows/ci.yml:19-20`, `tests/test_shaw_cli.py:6` | No lint or type gate; tests import via `sys.path`, so the installed `shaw` entrypoint is never exercised. | Add CI steps and an entrypoint smoke test. | CI run. |
