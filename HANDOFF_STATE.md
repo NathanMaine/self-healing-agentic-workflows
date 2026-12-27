@@ -2,8 +2,8 @@
 
 ## 1. Snapshot Metadata
 
-- **Timestamp (UTC) & Branch:** 2026-12-27T17:20Z, `feat/run-commands` (local only: no upstream, no pull request)
-- **HEAD Commit SHA & Summary:** the documentation commit that contains this file. Its parent, the last code commit, is `37e4ae207c14a93b85abc75c0bb2b4e709e706c6` "feat: stop cleanly on signals, and limit a whole run". That commit is 10 ahead of `main` = `origin/main` = `483a769`.
+- **Timestamp (UTC) & Branch:** 2026-12-27T17:20Z, `feat/run-commands` (pushed, with a pull request to `main` open)
+- **HEAD Commit SHA & Summary:** the documentation commit that contains this file. The last code commit is `37e4ae207c14a93b85abc75c0bb2b4e709e706c6` "feat: stop cleanly on signals, and limit a whole run". That commit is 10 ahead of `main` = `origin/main` = `483a769`.
 - **Working Tree Status:** Clean apart from one untracked file, `.DS_Store` (made by macOS, not in `.gitignore`; never commit it). No stashes.
 
 ## 2. Executive State (Where We Left Off)
@@ -42,12 +42,12 @@
   | example from `examples/orders-report/README.md`, part 1 | same container | fails twice, succeeds, `exit 0` |
   | `python scripts/demo/leak_scan.py` | macOS | `leak scan: clean`, exit 0 |
 
-  No linter, type checker or build step is configured. CI (`.github/workflows/ci.yml`) runs `pytest -q` on Ubuntu, Python 3.11, and has not run on this branch.
+  No linter, type checker or build step is configured. CI (`.github/workflows/ci.yml`) runs `pytest -q` on Ubuntu, Python 3.11, and runs on the pull request: check it with `gh pr checks`.
 - **Required Env Vars / External Services:** none. No `.env`, ports, databases or network. Only re-recording the demo needs more: `scripts/demo/requirements.txt`, a Playwright Chromium and `ffmpeg`.
 
 ## 4. Known Blockers, Risks & Traps
 
-- No failing or known flaky tests. No blockers except approval to push.
+- No failing or known flaky tests. No blockers except the open review and approval to merge.
 - Unreviewed code: `37e4ae2` (stop signals, run limit) and `4fc1be2` (fixes to running commands) have had no independent review with a recorded result.
 - `docs/demo/` was recorded before `37e4ae2`, so its last picture shows 477 tests. `docs/real-run.md` says so. Re-recording takes about 3 minutes and adds about 14 MB to the repository.
 - Undecided: right-to-left override characters (such as U+202E) are accepted in `run` arguments, so a command can display in a different order from what runs.
@@ -72,7 +72,7 @@
   - **Files to Edit:** `tests/test_stopping.py`. The code in `src/shaw/stopping.py` should not need to change.
   - **Acceptance Criteria / Verification Command:** one new test fails for each of the two changes above when applied by hand, and with them undone `pytest -q` passes with no failures.
 - [ ] **P1:** independent review of `37e4ae2` and `4fc1be2`, aimed at process handling and record integrity; fix what it finds, with tests.
-- [ ] **P1:** on approval, push `feat/run-commands`, open a pull request to `main`, confirm CI is green. State the breaking changes from `AUDIT_AND_PLAN.md` section 15.
+- [ ] **P1:** confirm CI is green on the pull request, then merge on approval.
 - [ ] **P2:** decide on right-to-left override characters in `run` (reject in `src/shaw/loader.py` `_check_command`, or document).
 - [ ] **P2:** design fallback and escalation (OD2 in `AUDIT_AND_PLAN.md` section 5) before writing code.
 - [ ] **P2:** widen CI to Python 3.10 and 3.13 and to macOS.
@@ -82,11 +82,11 @@
 ```text
 Resume work on this repository. Read HANDOFF_STATE.md, then README.md.
 
-1. Check the baseline: `git branch --show-current` is feat/run-commands, `git log -2 --oneline` shows a documentation
-   commit on top of 37e4ae2, and `git status --short` matches section 1. Report any difference before going on.
+1. Check the baseline: `git branch --show-current` is feat/run-commands, `git log -3 --oneline` shows only
+   documentation commits after 37e4ae2, and `git status --short` matches section 1. Report any difference before going on.
 2. Set up the environment from section 3 and run `pytest -q`. Expect 525 passed.
 3. Obey "Do Not Touch / Watch Out For" in section 4.
 4. Do Task #1 from section 5, tests first, and prove it with its acceptance criteria.
 
-Do not push, open a pull request or merge without explicit approval.
+Do not push or merge without explicit approval.
 ```
