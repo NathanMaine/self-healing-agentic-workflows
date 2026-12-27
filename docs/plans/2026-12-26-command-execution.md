@@ -235,7 +235,7 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 - [x] Full suite on macOS (3.10, 3.12, 3.13) and Linux (3.11, non-root). No process left running.
 - [x] Live smoke: success, failure, timeout, Ctrl-C, `SIGKILL` mid-step.
-- [x] Independent review of the diff, aimed at process handling and record integrity. (The fixes it led to, `87c0a67`, were not reviewed again before the merge.)
+- [x] Independent review of the diff, aimed at process handling and record integrity. (The fixes it led to, `87c0a67`, were reviewed after the merge.)
 - [x] Push and pull request only on explicit approval.
 
 ## Rollback

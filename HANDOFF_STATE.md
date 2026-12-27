@@ -2,8 +2,8 @@
 
 ## 1. Snapshot Metadata
 
-- **Timestamp (UTC) & Branch:** 2026-12-27T17:20Z, `main`. `feat/run-commands` was merged into it by fast-forward (pull request #11) and points to the same commit
-- **HEAD Commit SHA & Summary:** the documentation commit that contains this file. The last code commit is `87c0a6722655fb357adae28b1dd1d582a2c56216` "fix: keep the record and the exit code when stop signals repeat". Before the merge `main` was `483a769`.
+- **Timestamp (UTC) & Branch:** 2026-12-27T18:06Z, `main`. `feat/run-commands` was merged into it (pull request #11) and is no longer updated
+- **HEAD Commit SHA & Summary:** the documentation commit that contains this file. The last code commit is `dcae239dc7fed0882d1677f61c4a2036810d2727` "fix: keep exit code 3 if a signal arrives while shaw is ending". Before the merge `main` was `483a769`.
 - **Working Tree Status:** Clean apart from one untracked file, `.DS_Store` (made by macOS, not in `.gitignore`; never commit it). No stashes.
 
 ## 2. Executive State (Where We Left Off)
@@ -19,7 +19,7 @@
   - Example and recorded real run: `examples/orders-report/`, `docs/real-run.md`, `docs/demo/`, `tests/test_example.py`
 - **In-Flight / Paused Mid-Stream:** no half-built code and no stubs. Open work on finished code:
   - Independent review of `37e4ae2` and `4fc1be2`: done. R1 to R5 are fixed in `87c0a67`. R6 is fixed in part and R7 is open (section 4).
-  - `87c0a67` itself has no independent review with a recorded result.
+  - Independent review of `87c0a67`: done, nothing to revert. Its main finding and a missing test are fixed in `dcae239`, one limit is in the README, and one is left as R8. `dcae239` is a one-line change, checked by tests and a live probe but not by a separate review.
 - **Not built** (`SPEC.md` names them): fallback steps, escalation to a person, checks of a step's result beyond its exit code.
 
 ## 3. Environment & Verification Baseline
@@ -31,14 +31,14 @@
   pip install -e ".[dev]"
   ```
 
-- **Current Test / Lint / Build Results** (all at `87c0a67`):
+- **Current Test / Lint / Build Results** (all at `dcae239`):
 
   | Command | Environment | Result |
   |---|---|---|
-  | `pytest -q` | macOS, Python 3.12 | 535 passed |
-  | `pytest -q` | macOS, Python 3.10 | 535 passed |
-  | `pytest -q` | macOS, Python 3.13 | 535 passed |
-  | `pytest -q` | Linux container, Python 3.11, non-root | 535 passed |
+  | `pytest -q` | macOS, Python 3.12 | 537 passed |
+  | `pytest -q` | macOS, Python 3.10 | 537 passed |
+  | `pytest -q` | macOS, Python 3.13 | 537 passed |
+  | `pytest -q` | Linux container, Python 3.11, non-root | 537 passed |
   | example from `examples/orders-report/README.md`, part 1 | same container | fails twice, succeeds, `exit 0` |
   | `python scripts/demo/leak_scan.py` | macOS | `leak scan: clean`, exit 0 |
 
@@ -48,9 +48,10 @@
 ## 4. Known Blockers, Risks & Traps
 
 - No failing or known flaky tests.
-- Open review findings, both low:
+- Open review findings, all low:
   - **R6:** a stop during the flush of `attempt_started` can still start that command and end it at once, so "starts nothing else" in the README is not strict.
   - **R7, by reading only:** after a second signal, a failure to kill leftovers is not reported (`src/shaw/process.py:189`). A program on a hung network mount can block `Popen` beyond signals and limits.
+  - **R8:** if nothing ran and stop signals keep coming, exit 2 is right but a journal file can be left behind.
 - `docs/demo/` was recorded before stopping was added, so its last picture shows 477 tests. `docs/real-run.md` says so. Re-recording takes about 3 minutes and adds about 14 MB to the repository.
 - Undecided: right-to-left override characters (such as U+202E) are accepted in `run` arguments, so a command can display in a different order from what runs.
 - Accepted limits are listed in the README under "Limitations" and in the plan under "Accepted limits".
@@ -60,7 +61,7 @@
 - Exit codes are a contract. 2: no command ran. 3: commands ran and the record is incomplete; wins over 1 and 128 + signal. 1: never from an unexpected error. `Journal.has_attempt` decides between 2 and 3.
 - The order of writing is deliberate: journal entry, command, journal entry, then run file, evidence line, `run_finished`. The run file is kept when the line fails.
 - `StopNow` derives from `BaseException` and is raised once per run, so clean-up is not interrupted. Signals within `ECHO_SECONDS` (0.5) count as one: zsh sends `SIGHUP` twice when its window closes.
-- Call `StopSignals.decide` as soon as the exit code is known. After a stop, the signals stay ignored until the process ends, on purpose.
+- Call `StopSignals.decide` as soon as the exit code is known. After a stop, or with exit code 3, the signals stay ignored until the process ends, on purpose. `tests/conftest.py` puts them back between tests.
 - `process.py` holds signal handlers around `Popen` instead of blocking signals, because a command would inherit a block.
 - `check_log` must not open a log that is a pipe: its reader would see end of file.
 - A stop after the last step has succeeded gives exit 0 on purpose.
@@ -71,14 +72,15 @@
 
 ## 5. Ordered Next Actions (Resume Queue)
 
-- [ ] **P0, Task #1 (Immediate Resume Target):**
-  - **Goal:** independent review of `87c0a67` (stop signals), then fix what it finds, with tests.
-  - **Files to Edit:** none for the review. Fixes would be in `src/shaw/stopping.py`, `src/shaw/cli.py`, `tests/test_stopping.py`.
-  - **Acceptance Criteria / Verification Command:** the result is recorded in section 4, every finding is fixed or listed there, and `pytest -q` passes with no failures.
-- [ ] **P2:** settle R6 and R7: fix, or document under Limitations.
+Nothing is waiting at P0.
+
+- [ ] **P1, Task #1 (Immediate Resume Target):**
+  - **Goal:** run the tests in CI on Python 3.10 and 3.13 and on macOS, not only on Ubuntu with 3.11.
+  - **Files to Edit:** `.github/workflows/ci.yml`
+  - **Acceptance Criteria / Verification Command:** after an approved push, `gh run list --branch main --limit 1` shows success, and `gh run view` lists a job for each combination.
+- [ ] **P2:** settle R6, R7 and R8: fix, or document under Limitations.
 - [ ] **P2:** decide on right-to-left override characters in `run` (reject in `src/shaw/loader.py` `_check_command`, or document).
 - [ ] **P2:** design fallback and escalation (OD2 in `AUDIT_AND_PLAN.md` section 5) before writing code.
-- [ ] **P2:** widen CI to Python 3.10 and 3.13 and to macOS.
 
 ## 6. Cold-Start Prompt for the Next Agent
 
@@ -86,10 +88,10 @@
 Resume work on this repository. Read HANDOFF_STATE.md, then README.md.
 
 1. Check the baseline: `git branch --show-current` is main, `git log -3 --oneline` shows only
-   documentation commits after 87c0a67, and `git status --short` matches section 1. Report any difference before going on.
-2. Set up the environment from section 3 and run `pytest -q`. Expect 535 passed.
+   documentation commits after dcae239, and `git status --short` matches section 1. Report any difference before going on.
+2. Set up the environment from section 3 and run `pytest -q`. Expect 537 passed.
 3. Obey "Do Not Touch / Watch Out For" in section 4.
-4. Do Task #1 from section 5, tests first, and prove it with its acceptance criteria.
+4. Do Task #1 from section 5 and prove it with its acceptance criteria.
 
 Do not push or merge without explicit approval.
 ```
