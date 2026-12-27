@@ -422,7 +422,7 @@ A separate review of the first version found no lost line. It found a 30-second 
 - Exit 2 now promises that nothing was run. Exit 3 is new: commands were run and the record is incomplete.
 - The run file is kept if its evidence line cannot be written. Before, it was removed.
 - Windows is refused.
-- The first stop signal ends the command, records the run as `interrupted` and exits with 128 + the signal. It used to end `shaw` at once and leave the command running. The second signal ends everything at once, with exit 3.
+- The first stop signal ends the command, records the run as `interrupted` and exits with 128 + the signal. It used to end `shaw` at once and leave the command running. The second signal ends everything at once, with exit 3, or 2 if nothing had been run. Signals within half a second of each other count as one.
 - A log that is a pipe nobody reads now takes two signals to stop, not one.
 - A stop that arrives after the last step has succeeded gives exit 0. It used to be nonzero.
 - A whole run is limited to 3600 seconds unless `--max-seconds` says otherwise.
@@ -431,3 +431,4 @@ A separate review of the first version found no lost line. It found a 30-second 
 ### Residual risk
 
 - `SIGKILL` to `shaw` leaves the running command running, with only the journal to show for it.
+- The open review findings, all low, are in [HANDOFF_STATE.md](HANDOFF_STATE.md), section 4.

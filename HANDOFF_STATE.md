@@ -2,7 +2,7 @@
 
 ## 1. Snapshot Metadata
 
-- **Timestamp (UTC) & Branch:** 2026-12-27T18:06Z, `main`. `feat/run-commands` was merged into it (pull request #11) and is no longer updated
+- **Timestamp (UTC) & Branch:** 2026-12-27T18:10Z, `main`, the only branch, the same on `origin` and `github`. `feat/run-commands` was merged (pull request #11) and deleted.
 - **HEAD Commit SHA & Summary:** the documentation commit that contains this file. The last code commit is `dcae239dc7fed0882d1677f61c4a2036810d2727` "fix: keep exit code 3 if a signal arrives while shaw is ending". Before the merge `main` was `483a769`.
 - **Working Tree Status:** Clean apart from one untracked file, `.DS_Store` (made by macOS, not in `.gitignore`; never commit it). No stashes.
 
@@ -79,7 +79,7 @@ Nothing is waiting at P0.
   - **Files to Edit:** `.github/workflows/ci.yml`
   - **Acceptance Criteria / Verification Command:** after an approved push, `gh run list --branch main --limit 1` shows success, and `gh run view` lists a job for each combination.
 - [ ] **P2:** settle R6, R7 and R8: fix, or document under Limitations.
-- [ ] **P2:** decide on right-to-left override characters in `run` (reject in `src/shaw/loader.py` `_check_command`, or document).
+- [ ] **P2:** right-to-left override characters in `run`: owner to decide. Recommended: reject them in `src/shaw/loader.py` `_check_command`, next to the check for invisible line breaks.
 - [ ] **P2:** design fallback and escalation (OD2 in `AUDIT_AND_PLAN.md` section 5) before writing code.
 
 ## 6. Cold-Start Prompt for the Next Agent
