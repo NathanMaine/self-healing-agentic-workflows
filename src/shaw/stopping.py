@@ -62,6 +62,10 @@ class StopSignals:
         return self
 
     def __exit__(self, *exc_info: Any) -> None:
-        """Put the handlers back, unless a stop was asked for: then one more signal must not change the exit code."""
+        """Put the handlers back, unless a stop was asked for or the record is incomplete.
+
+        In those cases a signal while Python shuts down must not replace the exit code.
+        """
+        keep_code = self.number is not None or self._exit_code == 3
         for number, handler in self._before.items():
-            signal.signal(number, handler if self.number is None else signal.SIG_IGN)
+            signal.signal(number, signal.SIG_IGN if keep_code else handler)

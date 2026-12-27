@@ -102,10 +102,6 @@ def journal():
 @pytest.fixture(autouse=True)
 def folder(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    before = {name: signal.getsignal(getattr(signal, name)) for name in STOP_SIGNALS}
-    yield
-    for name, handler in before.items():  # a run that was stopped leaves them ignored
-        signal.signal(getattr(signal, name), handler)
 
 
 def second_signal():
@@ -309,6 +305,35 @@ def test_a_second_signal_after_a_stopped_run_was_recorded_changes_nothing(monkey
 
     assert run_here({"id": "a", "run": ["sh", "-c", "kill -HUP $PPID; sleep 60"]}) == 128 + signal.SIGHUP
     assert left == [128 + signal.SIGHUP] and journal()[-1]["event"] == "run_finished"
+
+
+def test_a_signal_after_an_unrecorded_run_cannot_hide_that(monkeypatch):
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cli, "write_artifacts", full)
+
+    assert run_here(touch("a")) == 3
+    # The default action would end the process with a code that promises a complete record.
+    assert {signal.getsignal(getattr(signal, name)) for name in STOP_SIGNALS} == {signal.SIG_IGN}
+
+
+def test_the_echo_of_a_second_request_does_not_cut_off_the_error(monkeypatch):
+    clock, left = [100.0], []
+    monkeypatch.setattr(stopping.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(stopping.os, "_exit", left.append)
+    with stopping.StopSignals() as stop:
+        signal.raise_signal(signal.SIGHUP)
+        clock[0] = 100.8
+        with pytest.raises(stopping.StopNow):
+            signal.raise_signal(signal.SIGHUP)
+        stop.decide(3)
+        clock[0] = 100.801
+        signal.raise_signal(signal.SIGHUP)
+        assert left == []
+        clock[0] = 101.6
+        signal.raise_signal(signal.SIGHUP)
+    assert left == [3]
 
 
 def test_an_ordinary_error_and_a_second_signal_together_are_still_reported(monkeypatch, capsys):

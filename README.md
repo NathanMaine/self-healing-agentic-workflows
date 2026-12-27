@@ -218,6 +218,8 @@ attempts differ between recordings.
 
 - If `shaw` is killed with `SIGKILL`, the running command keeps running. The journal shows that it was started.
 - While `shaw` is suspended with Ctrl-Z, the running command carries on and no time limit is enforced.
+- If a terminal window is closed at the moment a record is written, and that write takes more than half a second, the
+  record can be left incomplete. The exit code is `3`.
 - A log that is a pipe nobody reads blocks `shaw` until a second stop signal.
 - Retrying is safe only if the command can be run twice. `shaw` undoes nothing.
 - A command can escape the clean-up by starting its own session.
