@@ -363,7 +363,10 @@ def test_a_planted_partial_file_is_not_written_through(shaw, plant):
 def test_the_reason_the_journal_failed_is_shown_even_if_the_step_succeeded(shaw, monkeypatch, capsys):
     fail_writes_to(monkeypatch, ".journal.jsonl", after=2)
 
-    assert shaw(touch("a")).code == 3
+    result = shaw(touch("a"))
+
+    assert result.code == 3
+    assert (result.records[0]["outcome"], result.records[0]["success"]) == ("succeeded", True)
     assert "No space left on device" in capsys.readouterr().err
 
 

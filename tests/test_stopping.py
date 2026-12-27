@@ -12,7 +12,7 @@ import pytest
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 sys.path.append(str(SRC_ROOT))
 
-from shaw import cli, evidence, runner
+from shaw import cli, evidence, runner, stopping
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="commands run on POSIX only")
 
@@ -102,6 +102,16 @@ def journal():
 @pytest.fixture(autouse=True)
 def folder(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    before = {name: signal.getsignal(getattr(signal, name)) for name in STOP_SIGNALS}
+    yield
+    for name, handler in before.items():  # a run that was stopped leaves them ignored
+        signal.signal(getattr(signal, name), handler)
+
+
+def second_signal():
+    """A signal long enough after the first to count as another request."""
+    time.sleep(stopping.ECHO_SECONDS + 0.1)
+    signal.raise_signal(signal.SIGTERM)
 
 
 def run_here(*steps, options=()):
@@ -172,7 +182,7 @@ def test_second_signal_kills_a_command_that_ignores_the_first():
     shaw = Shaw({"id": "a", "run": ["sh", "-c", 'trap "" TERM; echo $$ > a.tmp; mv a.tmp a.pid; while :; do sleep 0.1; done']})
     pid = pid_of()
     shaw.send("SIGINT")
-    time.sleep(0.5)
+    time.sleep(0.8)
     assert shaw.process.poll() is None
     started = time.monotonic()
     shaw.send("SIGINT")
@@ -193,7 +203,7 @@ def test_second_signal_stops_a_wait_for_the_lock():
         shaw = Shaw(touch("a"))
         wait_for(lambda: list(Path("out/runs").glob("*[0-9a-f].json")), "the run file")
         shaw.send("SIGINT")
-        time.sleep(0.5)
+        time.sleep(0.8)
         assert shaw.process.poll() is None
         shaw.send("SIGINT")
         code, err = shaw.finish(5)
@@ -209,7 +219,7 @@ def test_second_signal_stops_a_blocked_pipe_log():
     shaw = Shaw(touch("a"))
     wait_for(lambda: list(Path("out/runs").glob("*[0-9a-f].json")), "the run file")
     shaw.send("SIGTERM")
-    time.sleep(0.5)
+    time.sleep(0.8)
     assert shaw.process.poll() is None
     shaw.send("SIGTERM")
     code, err = shaw.finish(5)
@@ -218,20 +228,150 @@ def test_second_signal_stops_a_blocked_pipe_log():
 
 
 def test_second_signal_waits_for_the_line_to_be_written(monkeypatch, capsys):
-    sync, seen = evidence._sync, []
+    sync, write, seen = evidence._sync, cli.write_artifacts, []
 
-    def stopped_twice(fd):
+    def stopped_again(fd):
         if os.path.samestat(os.fstat(fd), os.stat("out/evidence.jsonl")):
             seen.append(1)
-            signal.raise_signal(signal.SIGTERM)
-            signal.raise_signal(signal.SIGHUP)
+            second_signal()
         sync(fd)
 
-    monkeypatch.setattr(evidence, "_sync", stopped_twice)
+    monkeypatch.setattr(cli, "write_artifacts", lambda *args: signal.raise_signal(signal.SIGINT) or write(*args))
+    monkeypatch.setattr(evidence, "_sync", stopped_again)
 
     assert run_here(touch("a")) == 3
     assert seen == [1] and [line["success"] for line in lines()] == [True]
     assert "stopped by a second signal" in capsys.readouterr().err
+
+
+def test_a_signal_sent_twice_at_once_is_one_request():
+    # zsh does this to a running command when its terminal window is closed.
+    shaw = Shaw(sleeper())
+    pid = pid_of()
+    shaw.send("SIGHUP")
+    time.sleep(0.001)
+    shaw.send("SIGHUP")
+    code, err = shaw.finish()
+
+    assert code == 128 + signal.SIGHUP, err
+    assert not is_running(pid)
+    assert record()["outcome"] == "interrupted" and len(lines()) == 1
+    assert journal()[-1]["event"] == "run_finished"
+
+
+@pytest.mark.parametrize("ignores_term", [False, True])
+def test_a_signal_repeated_until_the_end_never_hides_an_incomplete_record(ignores_term):
+    trap = 'trap "" TERM; ' if ignores_term else ""
+    shaw = Shaw({"id": "a", "run": ["sh", "-c", trap + "echo $$ > a.tmp; mv a.tmp a.pid; while :; do sleep 0.1; done"]})
+    pid = pid_of()
+    until = time.monotonic() + 20
+    while shaw.process.poll() is None and time.monotonic() < until:
+        shaw.send("SIGINT")
+        time.sleep(0.005)
+    code, err = shaw.finish()
+
+    complete = journal()[-1]["event"] == "run_finished"
+    assert (code, complete) == ((3, False) if ignores_term else (130, True)), err
+    assert not is_running(pid) and "Traceback" not in err
+
+
+@pytest.mark.parametrize("where", ["close", "report", "discard"])
+def test_a_second_signal_after_the_outcome_is_decided_changes_nothing(monkeypatch, capsys, where):
+    left = []
+    monkeypatch.setattr(stopping.os, "_exit", left.append)
+    real_close, real_report = cli.Journal.close, cli._report
+
+    def stop_twice():
+        signal.raise_signal(signal.SIGINT)
+        second_signal()
+
+    if where == "report":
+        def full(*args):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(cli, "write_artifacts", full)
+        monkeypatch.setattr(cli, "_report", lambda *args: stop_twice() or real_report(*args))
+    else:
+        if where == "discard":
+            monkeypatch.setattr(cli, "execute_workflow", lambda *args: 1 / 0)
+        monkeypatch.setattr(cli.Journal, "close", lambda self: stop_twice() or real_close(self))
+    expected = {"close": 0, "report": 3, "discard": 2}[where]
+
+    assert run_here(touch("a")) == expected
+    assert set(left) == {expected}  # it would have ended there, with the right exit code
+
+
+def test_a_second_signal_after_a_stopped_run_was_recorded_changes_nothing(monkeypatch):
+    left = []
+    monkeypatch.setattr(stopping.os, "_exit", left.append)
+    close = cli.Journal.close
+    monkeypatch.setattr(cli.Journal, "close", lambda self: second_signal() or close(self))
+
+    assert run_here({"id": "a", "run": ["sh", "-c", "kill -HUP $PPID; sleep 60"]}) == 128 + signal.SIGHUP
+    assert left == [128 + signal.SIGHUP] and journal()[-1]["event"] == "run_finished"
+
+
+def test_an_ordinary_error_and_a_second_signal_together_are_still_reported(monkeypatch, capsys):
+    describe, calls = cli._describe, []
+
+    def interrupted(exc):
+        calls.append(exc)
+        if len(calls) == 1:
+            raise stopping.StopNow
+        return describe(exc)
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cli, "write_artifacts", full)
+    monkeypatch.setattr(cli, "_describe", interrupted)
+
+    assert run_here(touch("a")) == 3
+    assert "the record is incomplete" in capsys.readouterr().err
+
+
+def test_a_blocked_stderr_can_still_be_stopped():
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    for size in (65536, 1):
+        with pytest.raises(BlockingIOError):
+            while True:
+                os.write(write_end, b"x" * size)
+    os.set_blocking(write_end, True)
+    try:
+        Path("w.json").write_text(json.dumps({"steps": [{"id": "a", "run": ["false"]}]}), encoding="utf-8")
+        process = subprocess.Popen([sys.executable, "-B", "-c", SCRIPT.format(setup=""), str(SRC_ROOT), "run", "--workflow",
+                                    "w.json"], stdout=subprocess.DEVNULL, stderr=write_end)
+        try:
+            wait_for(lambda: list(Path("out/runs").glob("*.journal.jsonl")) and journal()[-1]["event"] == "attempt_finished")
+            for _ in range(3):
+                time.sleep(0.8)
+                assert process.poll() is None
+                process.send_signal(signal.SIGTERM)
+            assert process.wait(5) == 3
+        finally:
+            process.kill()
+            process.wait()
+    finally:
+        os.close(read_end)
+        os.close(write_end)
+
+
+def test_stop_now_is_raised_once_and_is_not_an_ordinary_error(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(stopping.time, "monotonic", lambda: clock[0])
+    raised = []
+    with stopping.StopSignals() as stop:
+        for _ in range(5):
+            try:
+                signal.raise_signal(signal.SIGTERM)
+            except Exception:
+                pytest.fail("code that handles errors would have swallowed it")
+            except stopping.StopNow:
+                raised.append(clock[0])
+            clock[0] += 1
+    assert raised == [101.0]  # clean-up follows, and must not be interrupted
+    assert stop.number == signal.SIGTERM
 
 
 def test_a_run_under_nohup_survives_sighup():
@@ -243,7 +383,7 @@ def test_a_run_under_nohup_survives_sighup():
     assert Path("b").exists()
 
 
-def test_signal_handlers_are_put_back():
+def test_signal_handlers_are_put_back_after_a_run_that_was_not_stopped():
     before = [signal.getsignal(getattr(signal, name)) for name in STOP_SIGNALS]
 
     assert run_here(touch("a")) == 0

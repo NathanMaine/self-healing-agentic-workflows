@@ -114,39 +114,51 @@ def _describe(exc: BaseException) -> str:
     return f"unexpected {type(exc).__name__}: {exc} ({Path(where.filename).name}:{where.lineno})"
 
 
+def _give_up(exc: BaseException, journal: Journal | None, stop: StopSignals) -> int:
+    """Report a run that could not be recorded, or not even started, and return its exit code."""
+    if journal is not None and journal.has_attempt:
+        stop.decide(3)
+        _report("error", f"commands were run, but the record is incomplete: {_describe(exc)}. See {journal.path}")
+        return 3
+    stop.decide(2)
+    if journal is not None:
+        journal.discard()
+    cause = "cannot write to the output folder, so " if isinstance(exc, OSError) else ""
+    return _fail(f"{cause}nothing was run: {_describe(exc)}")
+
+
 def _execute(workflow: dict[str, Any], out_dir: Path, max_seconds: int) -> int:
     """Run the workflow and record it. Exit code 2 promises that no command was started."""
     journal = None
     with StopSignals() as stop:
         try:
-            log_is_file = check_log(out_dir)
-            journal = Journal.create(out_dir, str(uuid.uuid4()))
-            run_record = execute_workflow(workflow, journal, stop.requested, max_seconds)
-            for event in run_record["events"]:
-                if event.get("error"):
-                    _report("warning", f"step '{event['step_id']}': {event['error']}")
-            if not run_record["success"] or journal.failed:
-                _report("error", run_record["notes"])
-            run_path, evidence_path = write_artifacts(run_record, out_dir, log_is_file)
-            journal.append({"event": "run_finished", "outcome": run_record["outcome"]})
-        except (Exception, StopNow) as exc:
-            if journal is None or not journal.has_attempt:
-                if journal is not None:
-                    journal.discard()
-                cause = "cannot write to the output folder, so " if isinstance(exc, OSError) else ""
-                return _fail(f"{cause}nothing was run: {_describe(exc)}")
-            _report("error", f"commands were run, but the record is incomplete: {_describe(exc)}. See {journal.path}")
-            return 3
+            try:
+                log_is_file = check_log(out_dir)
+                journal = Journal.create(out_dir, str(uuid.uuid4()))
+                run_record = execute_workflow(workflow, journal, stop.requested, max_seconds)
+                for event in run_record["events"]:
+                    if event.get("error"):
+                        _report("warning", f"step '{event['step_id']}': {event['error']}")
+                if not run_record["success"] or journal.failed:
+                    _report("error", run_record["notes"])
+                run_path, evidence_path = write_artifacts(run_record, out_dir, log_is_file)
+                journal.append({"event": "run_finished", "outcome": run_record["outcome"]})
+                if run_record["outcome"] == "interrupted":
+                    code = stop.decide(128 + stop.number)
+                else:
+                    code = stop.decide(0 if run_record["success"] else 1)
+            except Exception as exc:
+                return _give_up(exc, journal, stop)
+        except StopNow as exc:  # also if it came while the error above was being handled
+            return _give_up(exc, journal, stop)
         finally:
             if journal is not None:
                 journal.close()
-    # The record is complete by now, so failing to announce it leaves the exit code alone.
-    failed = _emit(sys.stdout, f"Run saved to {run_path}\nEvidence appended to {evidence_path}")
-    if failed:
-        _report("warning", f"cannot write to stdout: {failed}")
-    if run_record["outcome"] == "interrupted":
-        return 128 + stop.number
-    return 0 if run_record["success"] else 1
+        # The record is complete by now, so failing to announce it leaves the exit code alone.
+        failed = _emit(sys.stdout, f"Run saved to {run_path}\nEvidence appended to {evidence_path}")
+        if failed:
+            _report("warning", f"cannot write to stdout: {failed}")
+        return code
 
 
 if __name__ == "__main__":  # pragma: no cover

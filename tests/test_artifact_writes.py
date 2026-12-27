@@ -335,7 +335,7 @@ def test_a_run_stopped_while_waiting_for_the_lock_keeps_its_run_file(tmp_path, n
             assert run.stdout.readline() == "locking\n"
             time.sleep(0.2)
             run.send_signal(getattr(signal, name))
-            time.sleep(0.2)
+            time.sleep(0.8)
             run.send_signal(getattr(signal, name))  # the first one lets the record be finished
             assert run.wait(timeout=20) == 3
 
@@ -575,7 +575,7 @@ def test_a_stalled_pipe_can_still_be_stopped(tmp_path):
                     time.sleep(0.05)
                 time.sleep(0.2)
                 run.send_signal(signal.SIGTERM)
-                time.sleep(0.2)
+                time.sleep(0.8)
                 run.send_signal(signal.SIGTERM)  # the first one lets the record be finished
                 assert run.wait(timeout=10) == 3
             finally:

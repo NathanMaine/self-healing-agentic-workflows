@@ -172,8 +172,11 @@ after N seconds; the default is 3600, so raise it for a longer workflow.
 
 Press Ctrl-C, or send one of the signals above. `shaw` asks the running command to stop, kills it after 5 seconds if it
 has not, starts nothing else, and records the run as `interrupted`. A second signal kills the command at once and does
-not wait for the record, so it ends in exit code `3`. A stop that arrives when the last step has already succeeded
-changes nothing: the exit code is `0`.
+not wait for the record, so it ends in exit code `3`, or `2` if no command had been run. A stop that arrives when the
+last step has already succeeded changes nothing: the exit code is `0`.
+
+Signals within half a second of each other count as one, because closing a terminal window can send the same one twice.
+To stop at once, press Ctrl-C again after a moment.
 
 A signal that was ignored when `shaw` started stays ignored, so `nohup shaw run ...` keeps going when the terminal closes.
 
