@@ -17,6 +17,7 @@ sys.path.append(str(SRC_ROOT))
 from shaw import cli
 from shaw import evidence as evidence_module
 from shaw.cli import main
+from shaw.stopping import StopNow
 
 
 def run_cli(tmp_path):
@@ -228,12 +229,11 @@ def test_without_locking_a_failed_append_is_not_truncated(tmp_path, monkeypatch)
 
 def test_interrupted_append_keeps_the_run_file(tmp_path, monkeypatch):
     def interrupted(*args):
-        raise KeyboardInterrupt
+        raise StopNow
 
     monkeypatch.setattr(evidence_module, "_append_line", interrupted)
 
-    with pytest.raises(KeyboardInterrupt):
-        run_cli(tmp_path)
+    assert run_cli(tmp_path) == 3
     assert left_behind(tmp_path) == ["run file", "unfinished journal"]
 
 
@@ -300,7 +300,7 @@ def test_a_stop_signal_between_the_two_writes_waits_for_both(tmp_path, name):
 
     result = run_cli_in_subprocess(tmp_path, setup)
 
-    assert result.returncode != 0  # the request to stop is still honoured
+    assert result.returncode == 0, result.stderr  # every step had already succeeded, so there was nothing to stop
     runs, lines = recorded(tmp_path / "out")
     assert len(runs) == 1
     assert lines == runs
@@ -335,7 +335,9 @@ def test_a_run_stopped_while_waiting_for_the_lock_keeps_its_run_file(tmp_path, n
             assert run.stdout.readline() == "locking\n"
             time.sleep(0.2)
             run.send_signal(getattr(signal, name))
-            assert run.wait(timeout=20) != 0
+            time.sleep(0.2)
+            run.send_signal(getattr(signal, name))  # the first one lets the record be finished
+            assert run.wait(timeout=20) == 3
 
     runs, lines = recorded(tmp_path / "out")
     assert (len(runs), lines) == (1, [])
@@ -573,7 +575,9 @@ def test_a_stalled_pipe_can_still_be_stopped(tmp_path):
                     time.sleep(0.05)
                 time.sleep(0.2)
                 run.send_signal(signal.SIGTERM)
-                assert run.wait(timeout=10) == -signal.SIGTERM
+                time.sleep(0.2)
+                run.send_signal(signal.SIGTERM)  # the first one lets the record be finished
+                assert run.wait(timeout=10) == 3
             finally:
                 run.kill()
     finally:

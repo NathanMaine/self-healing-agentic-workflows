@@ -86,5 +86,6 @@ Follow [the example's README](../examples/orders-report/README.md). To make the 
 ## What this does not show
 
 - The recording was made on macOS. Waiting time is cut from the playback, and local paths are shortened.
-- Stopping `shaw` itself with `SIGTERM` is not handled yet: see [Limitations](../README.md#limitations).
+- It does not show `shaw` itself being stopped: see [Stopping a run](../README.md#stopping-a-run). That was added after the
+  recording, so the test count in the last picture is an earlier one.
 - It is one small job. It says nothing about large outputs, long runs or heavy load.

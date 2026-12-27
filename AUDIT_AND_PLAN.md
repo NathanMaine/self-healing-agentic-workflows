@@ -411,7 +411,7 @@ A separate review of the first version found no lost line. It found a 30-second 
 
 ## 15. Run 9: Real Commands
 
-`shaw run` now runs commands ([plan](docs/plans/2026-12-26-command-execution.md), tasks 1 to 4). This closes the open finding F09 in part: steps, time limits and retries exist, escalation does not. A recorded run is in [docs/real-run.md](docs/real-run.md).
+`shaw run` now runs commands ([plan](docs/plans/2026-12-26-command-execution.md), all tasks). This closes the open finding F09 in part: steps, time limits and retries exist, escalation does not. A recorded run is in [docs/real-run.md](docs/real-run.md).
 
 ### Behavior changes to accept or reject
 
@@ -420,7 +420,12 @@ A separate review of the first version found no lost line. It found a 30-second 
 - Exit 2 now promises that nothing was run. Exit 3 is new: commands were run and the record is incomplete.
 - The run file is kept if its evidence line cannot be written. Before, it was removed.
 - Windows is refused.
+- The first stop signal ends the command, records the run as `interrupted` and exits with 128 + the signal. It used to end `shaw` at once and leave the command running. The second signal ends everything at once, with exit 3.
+- A log that is a pipe nobody reads now takes two signals to stop, not one.
+- A stop that arrives after the last step has succeeded gives exit 0. It used to be nonzero.
+- A whole run is limited to 3600 seconds unless `--max-seconds` says otherwise.
+- An unexpected error exits 2 or 3, never 1.
 
 ### Residual risk
 
-- Task 5 of the plan is not done: `SIGTERM` to `shaw` leaves the running command running, Ctrl-C ends in a traceback with only a journal, and a whole run has no time limit.
+- `SIGKILL` to `shaw` leaves the running command running, with only the journal to show for it.

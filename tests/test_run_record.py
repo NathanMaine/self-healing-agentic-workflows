@@ -157,6 +157,6 @@ def test_start_and_completion_times_are_taken_in_that_order(tmp_path, monkeypatc
 
     (tmp_path / "workflow.yaml").write_text("steps: [{id: a, run: [echo]}]\n", encoding="utf-8")
     workflow = load_workflow(tmp_path / "workflow.yaml")
-    record = runner.execute_workflow(workflow, Journal.create(tmp_path / "out", "r1"), lambda: False)
+    record = runner.execute_workflow(workflow, Journal.create(tmp_path / "out", "r1"), lambda: False, 60)
 
     assert (record["started_at"], record["completed_at"]) == ("2026-01-01T00:00:01+00:00", "2026-01-01T00:00:02+00:00")

@@ -22,6 +22,7 @@ class Journal:
         self._file = file
         self._size = 0
         self.failed = False
+        self.has_attempt = False  # once true, a command may have run
 
     @classmethod
     def create(cls, out_dir: Path, run_id: str) -> Journal:
@@ -64,6 +65,8 @@ class Journal:
         self._size += len(line)
         self._check_unchanged()
         self.failed = False
+        if entry["event"] == "attempt_started":
+            self.has_attempt = True
 
     def discard(self) -> None:
         """Remove the journal of a run that never started a command, if that is still possible."""

@@ -60,7 +60,7 @@ def test_run_success_is_derived_from_step_outcomes(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "all_steps_succeeded", lambda events: False)
 
     workflow = load_workflow(Path(write_workflow(tmp_path, "steps: [{id: a, run: [echo]}]\n")[2]))
-    record = runner.execute_workflow(workflow, Journal.create(tmp_path / "out", "r1"), lambda: False)
+    record = runner.execute_workflow(workflow, Journal.create(tmp_path / "out", "r1"), lambda: False, 60)
 
     assert (record["success"], record["outcome"]) == (False, "failed")
 

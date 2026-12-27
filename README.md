@@ -66,6 +66,7 @@ flowchart LR
 - **`loader.py`** is the input boundary. Everything about the file is checked here, before anything runs.
 - **`runner.py`** runs the steps in order, tries them again where the file allows it, and builds the record.
 - **`process.py`** runs one command in its own process group, with a time limit, and clears up what it leaves behind.
+- **`stopping.py`** turns Ctrl-C and the other stop signals into a request that the runner acts on.
 - **`journal.py`** writes the per-run journal. It refuses further entries once one was lost or the file was changed.
 - **`evidence.py`** writes the run file, then adds one line to the shared log.
 
@@ -149,16 +150,27 @@ Commands run in the folder where you start `shaw`, with its environment. They ge
 
 A key that is not listed is an error. Quote text that YAML would read as another type, such as `"on"`, `"012"` or
 `"2026-01-01"`. Ids and names may be up to 1,000 characters, a file up to 1 MiB and 100 steps. Files are read as UTF-8.
-`--out DIR` sets the output directory; the default is `out`.
+`--out DIR` sets the output directory; the default is `out`. `--max-seconds N` stops the whole run, retry waits included,
+after N seconds; the default is 3600, so raise it for a longer workflow.
 
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
 | `0` | Every step succeeded and the record is complete. |
-| `1` | A step failed for good. The record is complete. |
-| `2` | The file or the output folder is not usable. **No command was run.** |
+| `1` | A step failed for good, or the run reached `--max-seconds`. The record is complete. |
+| `2` | The arguments, the file or the output folder are not usable. **No command was run.** |
 | `3` | Commands were run, but the record is incomplete. Read the journal. |
+| `130`, `143`, `129`, `131` | Stopped by Ctrl-C (`SIGINT`), `SIGTERM`, `SIGHUP` or `SIGQUIT`. If commands had been run, the record is complete. |
+
+### Stopping a run
+
+Press Ctrl-C, or send one of the signals above. `shaw` asks the running command to stop, kills it after 5 seconds if it
+has not, starts nothing else, and records the run as `interrupted`. A second signal kills the command at once and does
+not wait for the record, so it ends in exit code `3`. A stop that arrives when the last step has already succeeded
+changes nothing: the exit code is `0`.
+
+A signal that was ignored when `shaw` started stays ignored, so `nohup shaw run ...` keeps going when the terminal closes.
 
 ### Check a record
 
@@ -196,10 +208,9 @@ attempts differ between recordings.
 
 ## Limitations
 
-- **Stopping `shaw` is not handled fully yet.** Ctrl-C stops the running command, but leaves only the journal and a Python
-  traceback. `SIGTERM` (such as from `kill`, or a service manager) ends `shaw` at once and **leaves the running command
-  running**.
-- There is no time limit for a whole run, only for each attempt.
+- If `shaw` is killed with `SIGKILL`, the running command keeps running. The journal shows that it was started.
+- While `shaw` is suspended with Ctrl-Z, the running command carries on and no time limit is enforced.
+- A log that is a pipe nobody reads blocks `shaw` until a second stop signal.
 - Retrying is safe only if the command can be run twice. `shaw` undoes nothing.
 - A command can escape the clean-up by starting its own session.
 - The journal and the run file hold the command arguments, and the run file holds output of failed attempts. Both can
