@@ -2,8 +2,8 @@
 
 ## 1. Snapshot Metadata
 
-- **Timestamp (UTC) & Branch:** 2026-12-27T17:20Z, `feat/run-commands` (pull request #11 to `main` is open on GitHub)
-- **HEAD Commit SHA & Summary:** the documentation commit that contains this file. The last code commit is `87c0a6722655fb357adae28b1dd1d582a2c56216` "fix: keep the record and the exit code when stop signals repeat". That commit is 14 ahead of `main` = `483a769`.
+- **Timestamp (UTC) & Branch:** 2026-12-27T17:20Z, `main`. `feat/run-commands` was merged into it by fast-forward (pull request #11) and points to the same commit
+- **HEAD Commit SHA & Summary:** the documentation commit that contains this file. The last code commit is `87c0a6722655fb357adae28b1dd1d582a2c56216` "fix: keep the record and the exit code when stop signals repeat". Before the merge `main` was `483a769`.
 - **Working Tree Status:** Clean apart from one untracked file, `.DS_Store` (made by macOS, not in `.gitignore`; never commit it). No stashes.
 
 ## 2. Executive State (Where We Left Off)
@@ -42,12 +42,12 @@
   | example from `examples/orders-report/README.md`, part 1 | same container | fails twice, succeeds, `exit 0` |
   | `python scripts/demo/leak_scan.py` | macOS | `leak scan: clean`, exit 0 |
 
-  No linter, type checker or build step is configured. CI (`.github/workflows/ci.yml`) runs `pytest -q` on Ubuntu, Python 3.11, and runs on the pull request: check it with `gh pr checks`.
+  No linter, type checker or build step is configured. CI (`.github/workflows/ci.yml`) runs `pytest -q` on Ubuntu, Python 3.11, and runs on every push to GitHub: check it with `gh run list`.
 - **Required Env Vars / External Services:** none. No `.env`, ports, databases or network. Only re-recording the demo needs more: `scripts/demo/requirements.txt`, a Playwright Chromium and `ffmpeg`.
 
 ## 4. Known Blockers, Risks & Traps
 
-- No failing or known flaky tests. Merging needs approval.
+- No failing or known flaky tests.
 - Open review findings, both low:
   - **R6:** a stop during the flush of `attempt_started` can still start that command and end it at once, so "starts nothing else" in the README is not strict.
   - **R7, by reading only:** after a second signal, a failure to kill leftovers is not reported (`src/shaw/process.py:189`). A program on a hung network mount can block `Popen` beyond signals and limits.
@@ -75,7 +75,6 @@
   - **Goal:** independent review of `87c0a67` (stop signals), then fix what it finds, with tests.
   - **Files to Edit:** none for the review. Fixes would be in `src/shaw/stopping.py`, `src/shaw/cli.py`, `tests/test_stopping.py`.
   - **Acceptance Criteria / Verification Command:** the result is recorded in section 4, every finding is fixed or listed there, and `pytest -q` passes with no failures.
-- [ ] **P1:** on approval, push the branch to `github`, update the description of pull request #11 (it says the review is pending and lists 525 tests), confirm CI is green, then merge on approval.
 - [ ] **P2:** settle R6 and R7: fix, or document under Limitations.
 - [ ] **P2:** decide on right-to-left override characters in `run` (reject in `src/shaw/loader.py` `_check_command`, or document).
 - [ ] **P2:** design fallback and escalation (OD2 in `AUDIT_AND_PLAN.md` section 5) before writing code.
@@ -86,7 +85,7 @@
 ```text
 Resume work on this repository. Read HANDOFF_STATE.md, then README.md.
 
-1. Check the baseline: `git branch --show-current` is feat/run-commands, `git log -3 --oneline` shows only
+1. Check the baseline: `git branch --show-current` is main, `git log -3 --oneline` shows only
    documentation commits after 87c0a67, and `git status --short` matches section 1. Report any difference before going on.
 2. Set up the environment from section 3 and run `pytest -q`. Expect 535 passed.
 3. Obey "Do Not Touch / Watch Out For" in section 4.

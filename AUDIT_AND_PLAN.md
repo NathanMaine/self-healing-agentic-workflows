@@ -1,6 +1,6 @@
 # Audit and Remediation Plan
 
-Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`. Run 7 baseline: `bd7a647` on `main`. Run 8 baseline: `f578aa5` on `main`. Run 9: branch `feat/run-commands` from `483a769`, not merged.
+Audit date: 2026-12-23. Run 1 baseline: `5c950d4` (merged as PR #1). Run 2 baseline: `f9fe142` on `main`. Run 3 baseline: `22f40db` on `main`. Run 4 baseline: `ae419e0` on `main`. Run 5 baseline: `51915c6` on `main`. Run 6 baseline: `793f435` on `main`. Run 7 baseline: `bd7a647` on `main`. Run 8 baseline: `f578aa5` on `main`. Run 9 baseline: `483a769` on `main`; merged through PR #11.
 
 Sections 1 to 14 describe the state at the time of each run. Section 15 is the current one.
 

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax.
 
-**Status:** Tasks 1 to 6 are built on branch `feat/run-commands`, which is not pushed or merged. Written against `f578aa5`; the first step, F-02, was merged as `483a769` (#10).
+**Status:** Tasks 1 to 6 are built and merged to `main` through PR #11. Written against `f578aa5`; the first step, F-02, was merged as `483a769` (#10).
 
 **Goal:** `shaw run` executes each step's command, detects failure, retries within a declared budget, stops when the budget is spent, and records what happened.
 
@@ -235,8 +235,8 @@ Work on branch `feat/run-commands`. Each task is test first, then code, then one
 
 - [x] Full suite on macOS (3.10, 3.12, 3.13) and Linux (3.11, non-root). No process left running.
 - [x] Live smoke: success, failure, timeout, Ctrl-C, `SIGKILL` mid-step.
-- [ ] Independent review of the diff, aimed at process handling and record integrity.
-- [ ] Push and pull request only on explicit approval.
+- [x] Independent review of the diff, aimed at process handling and record integrity. (The fixes it led to, `87c0a67`, were not reviewed again before the merge.)
+- [x] Push and pull request only on explicit approval.
 
 ## Rollback
 
